@@ -10,13 +10,15 @@ HOST="${1:?usage: deploy.sh <ssh-host>}"
 cd "$(dirname "$0")/../.."
 [ -z "$(git status --porcelain -- apps packages)" ] || { echo "commit apps/ and packages/ first"; exit 1; }
 IMAGE="shorproof-site:$(git rev-parse --short HEAD)"
+# The link to the VPS sometimes drops during the SSH handshake; retry and keep long transfers alive.
+SSH=(ssh -o ConnectTimeout=30 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
 
 docker build --platform linux/amd64 -f apps/site/Dockerfile -t "$IMAGE" \
   --build-arg NEXT_PUBLIC_SITE_URL=https://shorproof.dev \
   --build-arg NEXT_PUBLIC_SHOR_ADDRESS="${NEXT_PUBLIC_SHOR_ADDRESS:-}" .
-docker save "$IMAGE" | gzip | ssh "$HOST" 'gunzip | sudo docker load'
+docker save "$IMAGE" | gzip | "${SSH[@]}" "$HOST" 'gunzip | sudo docker load'
 
-ssh "$HOST" "IMAGE=$IMAGE bash -s" <<'REMOTE'
+"${SSH[@]}" "$HOST" "IMAGE=$IMAGE bash -s" <<'REMOTE'
 set -euo pipefail
 sudo docker rm -f shorproof-site >/dev/null 2>&1 || true
 sudo docker run -d --name shorproof-site --restart unless-stopped \
