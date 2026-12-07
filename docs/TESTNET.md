@@ -18,6 +18,14 @@ v0 plus the emergency layer: guardian pause, per-asset outflow limits with an ex
 - **Listed assets:** the same five test stocks. Each has a deposit cap of 1,000 shares and an outflow bucket of 250 shares refilling 250 shares a day.
 - **Deploy:** 11 transactions, 14.7M gas in total. The script is `contracts/script/DeployPool.s.sol`; its broadcast log is in `contracts/broadcast/`.
 
+### Public endpoints (live 2026-12-07)
+- **Wallet:** https://app.shorproof.dev (static build of `apps/web`, [WEB.md](WEB.md)).
+- **Relayer:** https://relay.shorproof.dev, sending from `0xC2A951A22Fdf75b954D24FA69c3a8A658bA0fc62`.
+  - Its key was generated on the server and never left it. It was funded with 0.002 testnet ETH (a relayed spend costs about 0.0001 ETH of gas), so it needs topping up now and then.
+  - It takes a minimum fee of 0.001 of the withdrawn token on every asset, so nobody can make it relay for free.
+  - Accepts browser requests only from `https://app.shorproof.dev`; nginx limits each visitor to 6 relays a minute.
+- Setup and updates: [DEPLOY.md](DEPLOY.md#wallet-and-relayer-appshorproofdev-relayshorproofdev).
+
 ### End-to-end on v1
 | Step | Tx | Sender | Gas | Notes |
 |---|---|---|---|---|
@@ -25,6 +33,9 @@ v0 plus the emergency layer: guardian pause, per-asset outflow limits with an ex
 | Unshield 0.4 to a fresh address | [0xfc8496b5…](https://explorer.testnet.chain.robinhood.com/tx/0xfc8496b526f159965c6c189b3c46db116bc16a1e8b5bd2b6ff789d8a6ee5f206) | **relayer** | 4,695,561 | Draws on the outflow bucket |
 | Spend the private change note | [0x1dae2622…](https://explorer.testnet.chain.robinhood.com/tx/0x1dae262270048513a96f0b9c33f979a3e94594b380bd4ac5b480d5c63e2200d7) | **relayer** | 4,697,155 | |
 | Shield 0.5 TSLA to a web-app account | [0xe6b1c944…](https://explorer.testnet.chain.robinhood.com/tx/0xe6b1c9446d00ffa57d1a56c3bcdef63a94c907363601a8d9b70fb2b061aae265) | deposit wallet | 971,337 | Address from the chain-bound key derivation |
+| Shield 1 AMD (`E2E_TOKEN=<AMD> E2E_RELAYER_URL=https://relay.shorproof.dev e2e:testnet`) | [0x0bc84508…](https://explorer.testnet.chain.robinhood.com/tx/0x0bc84508301ca526ece1c32a71548dbd99ed583f07e39852cd3336aeddced8b6) | deposit wallet | 952,288 | |
+| Unshield 0.4 AMD to a fresh address through the **public** relayer | [0x385a6596…](https://explorer.testnet.chain.robinhood.com/tx/0x385a65964c2d6090dfc1599cb25bd434ab5540f75a4a4b9b8da77f9aee9c0a0b) | **public relayer** | 4,697,458 | Fee 0.001 AMD; proved in 795 ms |
+| Spend the private change note | [0xbdcc3f56…](https://explorer.testnet.chain.robinhood.com/tx/0xbdcc3f5644bd0e9ac6ccfeca31437aa25a0c847f9e1ea3d95d282218bb9effa7) | **public relayer** | 4,682,120 | Proved in 543 ms |
 | Withdraw 0.2 TSLA in the web app | [0xa1c3b3ec…](https://explorer.testnet.chain.robinhood.com/tx/0xa1c3b3ec19c847c388e32e5c40b18dc262177c9a3b2ef8badefe92083eae40e9) | **relayer** | 4,743,081 | Proved in the browser in 0.35 s. Afterwards the pool's accounted balance equals its token balance (0.299) |
 
 Compared with v0, a v1 spend costs about 1% more gas (one extra storage read and write for the outflow bucket and accounted balance).
@@ -96,7 +107,9 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 | Withdraw 0.1 TSLA from C to a fresh address, **under the production CSP** | [0xe9c24cec…](https://explorer.testnet.chain.robinhood.com/tx/0xe9c24cec3e6e754df5e34b0d0d80e6fced992c8100cdf731e720e11b98aa60c8) | **relayer** | 4,658,893 | Proved in 0.38 s. Production build served with the production headers; no CSP violations, and no requests except our origin, the RPC and the relayer |
 
 ## What v1 does NOT do yet (be honest about this in public)
-- **The relayer, indexer and web app run locally.** None is deployed as a public endpoint yet. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
+- **No private swaps yet.** Shield, private send and withdraw only.
+- **One relayer, and we run it.** It sees the sender's IP address (as does Cloudflare in front of it) and the withdrawal it submits, but not which deposit is being spent. With few users, timing and amounts can still link deposits to withdrawals.
+- **The indexer isn't deployed.** The wallet rebuilds the tree from chain logs itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **Admin keys are secp256k1.** The owner and guardian are one testnet EOA. Hash-based admin signatures (`PQAuthorizer`) come later.
 - **The hatch only helps if it triggers first.** Once BN254 is broken, forged notes could be claimed against the hatch root, so the canaries and the guardian have to fire before that happens ([EMERGENCY.md](EMERGENCY.md)).
 - **A hatch claim publishes the claimant's spend key.** It's bound to the chain, but it covers every pool on that chain until the circuit gets a pool-specific claim key (before mainnet).

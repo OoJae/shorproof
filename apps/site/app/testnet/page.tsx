@@ -8,14 +8,15 @@ export const metadata: Metadata = {
 };
 
 const figures = [
-  { v: "$0.13", k: "per private transfer at today's Robinhood Chain mainnet gas price. Proof verification is about 3.5M of the 4.6M gas." },
-  { v: "835 ms", k: "to generate the zero-knowledge proof for a private spend, on a laptop." },
+  { v: "$0.13", k: "per private transfer at today's Robinhood Chain mainnet gas price. Proof verification is about 3.5M of the 4.7M gas." },
+  { v: "795 ms", k: "to generate the zero-knowledge proof for a private spend, on a laptop. About 0.35 s in the browser wallet." },
   { v: "1,264 B", k: "per sealed note: X-Wing (ML-KEM-768 + X25519) ciphertext plus the encrypted opening." },
 ];
 
 const notYet = [
-  "The relayer runs on testnet but isn't a public endpoint yet. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
-  "No emergency layer yet (canaries, exit hatch, rate limits). Deposits are capped per asset.",
+  "No private swaps yet. You can shield, send privately and withdraw; trading inside the pool comes next.",
+  "There is one relayer, and we run it. It sees your IP address and the withdrawal it submits, but not which deposit it spends. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
+  "The emergency layer (deposit caps, withdrawal rate limits, a time-limited guardian pause, the Shor Bounty canaries and the exit hatch) is live but unaudited, and on testnet a single key is both owner and guardian.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
   "Unaudited. Testnet only. Proof soundness relies on BN254 in v1 (see Honest claims).",
 ];
@@ -63,7 +64,11 @@ export default function Testnet() {
       <PageHero kicker="Building in public · Chain 46630" lines={["Live on", <em key="t">Robinhood Chain testnet.</em>]} art="hero-testnet">
         <p>
           Real test stock tokens, shielded and spent with real zero-knowledge proofs. Every transaction is below. Check
-          them yourself.
+          them yourself, or try it in the{" "}
+          <a className="link text-bone hover:text-copper" href="https://app.shorproof.dev">
+            testnet wallet
+          </a>
+          .
         </p>
       </PageHero>
 
@@ -97,14 +102,14 @@ export default function Testnet() {
         </section>
 
         <Run
-          title="End-to-end run"
-          intro="Shield one test TSLA, spend part of it privately, then spend the change note that only ever existed inside the pool."
-          txs={TESTNET_TXS.filter((t) => t.run === "direct")}
+          title="Through the public relayer"
+          intro="Shield one test AMD, withdraw part of it to a brand-new address, then spend the change note that only ever existed inside the pool. Both private spends were submitted by relay.shorproof.dev, so the depositor's wallet never appears in them."
+          txs={TESTNET_TXS.filter((t) => t.run === "relayer")}
         />
         <Run
-          title="Relayed run"
-          intro="The same flow, but the private spends are submitted by the relayer to a brand-new address. The depositor's wallet never appears in them."
-          txs={TESTNET_TXS.filter((t) => t.run === "relayed")}
+          title="In the wallet"
+          intro="The same pool from the browser wallet: the proof is generated on the user's device and the private key never leaves it."
+          txs={TESTNET_TXS.filter((t) => t.run === "wallet")}
         />
 
         <section className="mt-24 grid grid-cols-12 gap-x-5 gap-y-6" aria-label="Limitations" data-reveal>

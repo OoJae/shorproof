@@ -22,7 +22,8 @@ grep -qF "connect-src 'self' $VITE_RPC_URL $VITE_RELAYER_URL;" deploy/vps/nginx-
 pnpm --filter @shorproof/web build
 TAR="$(mktemp -t shorproof-app)"
 trap 'rm -f "$TAR"' EXIT
-tar -C apps/web/dist -czf "$TAR" .
+# No macOS extended attributes or ._ files in the archive (GNU tar on the server warns about them).
+COPYFILE_DISABLE=1 tar --no-mac-metadata -C apps/web/dist -czf "$TAR" .
 
 # Same SSH flakiness as deploy.sh: every remote step is idempotent and retried.
 SSH=(ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)

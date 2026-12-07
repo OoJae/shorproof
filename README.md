@@ -21,10 +21,10 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | **Shielded Pool v1**: shield, private transfer/unshield, plus the emergency layer (guardian pause, rate limits with an exit floor, verifier timelock, Shor Bounty canaries, hatch) | `contracts/src/` | ✅ **live on testnet**, independently reviewed (not audited): real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md), [docs/EMERGENCY.md](docs/EMERGENCY.md)) |
 | Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
 | SDK: recovery phrase and keys, `tshor1…` addresses, encrypted vault, notes, tree, witness builder, X-Wing note sealing, note scanner, chain sync | `packages/sdk` | ✅ 36 tests |
-| Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet: relayed unshield to a fresh address |
+| Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet, public at https://relay.shorproof.dev |
 | Site and brand kit: 3D scroll story, Q-Score, claims, testnet log, `/brand` with downloadable assets | `apps/site`, [marketing/BRAND.md](marketing/BRAND.md) | ✅ **live at [shorproof.dev](https://shorproof.dev)** ([docs/DEPLOY.md](docs/DEPLOY.md)) |
 | Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: synced Pool v0, wallet scan matches on-chain root |
-| **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, run locally; strict CSP, no third-party requests except the RPC and relayer ([docs/WEB.md](docs/WEB.md)) |
+| **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, live at https://app.shorproof.dev; strict CSP, no third-party requests except the RPC and relayer ([docs/WEB.md](docs/WEB.md)) |
 | Swap, MCP server | — | 🔜 Phase 2 |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).

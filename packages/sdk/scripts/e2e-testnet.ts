@@ -1,13 +1,14 @@
 /**
- * Robinhood Chain TESTNET end-to-end: shield real test TSLA privately, then spend it with real
+ * Robinhood Chain TESTNET end-to-end: shield a real test stock (TSLA by default) privately, then spend it with real
  * ZK proofs generated on this machine.
  *
- *   1. shield 1 TSLA (only the partial note is public; the opening is sealed to us with X-Wing)
+ *   1. shield 1 token (only the partial note is public; the opening is sealed to us with X-Wing)
  *   2. rebuild the note tree from Pool events and trial-decrypt to find our notes
- *   3. joinsplit #1: unshield 0.4 TSLA, keep 0.6 as a private change note (sealed with X-Wing)
+ *   3. joinsplit #1: unshield 0.4, keep 0.6 as a private change note (sealed with X-Wing)
  *   4. rescan, find the change note, joinsplit #2: unshield the remaining 0.6
  *
  *   pnpm --filter @shorproof/sdk e2e:testnet
+ *   E2E_TOKEN=<stock address> E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/sdk e2e:testnet
  *
  * Needs .env (TESTNET_DEPLOYER_PRIVATE_KEY) and contracts/broadcast/DeployPool.s.sol/46630.
  * Note keys for this run are kept in keystore/ (git-ignored). Testnet only.
@@ -45,6 +46,8 @@ import {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const CIRCUITS = join(ROOT, "circuits");
 const TSLA: Address = "0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E";
+// Any stock the pool has enabled works; E2E_TOKEN overrides the default (TSLA).
+const TOKEN = (process.env.E2E_TOKEN ?? TSLA) as Address;
 const E18 = 10n ** 18n;
 const LOG_CHUNK = 25_000n;
 
@@ -88,10 +91,11 @@ function loadNoteKeys() {
   return { spend: deriveKeys(BigInt(k.sk)), kem: kemKeyPairFromSeed(hexToBytes(k.kemSeed)) };
 }
 const { spend, kem } = loadNoteKeys();
-const asset = assetField(TSLA);
+const asset = assetField(TOKEN);
+const SYMBOL = await pub.readContract({ address: TOKEN, abi: erc20Abi, functionName: "symbol" });
 
 const word = (x: bigint) => hexToBytes(x.toString(16).padStart(64, "0"));
-const fmt = (raw: bigint) => `${Number(raw) / 1e18} TSLA`;
+const fmt = (raw: bigint) => `${Number(raw) / 1e18} ${SYMBOL}`;
 const explorer = (h: string) => `${robinhoodTestnet.blockExplorers!.default.url}/tx/${h}`;
 
 /** Note opening sealed with X-Wing: rho | value | asset | policy_hash (128 bytes plaintext). */
@@ -230,7 +234,7 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
     const info = await getRelayerInfo(opts.relayerUrl);
     if (info.pool.toLowerCase() !== POOL.toLowerCase()) throw new Error("relayer serves a different pool");
     relayer = info.relayer;
-    fee = minFeeFor(info, TSLA);
+    fee = minFeeFor(info, TOKEN);
   }
   if (unshield + fee > input.note.value) throw new Error("note too small for amount + relayer fee");
   const change: Note = { npk: spend.npk, asset, value: input.note.value - unshield - fee, rho: randomField(), policyHash: 0n };
@@ -263,7 +267,7 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
     root: p.root,
     nullifiers: p.nullifiers,
     commitments: p.commitments,
-    token: TSLA,
+    token: TOKEN,
     publicOut: p.publicOut,
     fee,
     recipient,
@@ -271,7 +275,7 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
     deadline,
     encryptedOutputs: [bytesToHex(cts[0]), bytesToHex(cts[1])],
   };
-  const bal = (who: Hex) => pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "balanceOf", args: [who] });
+  const bal = (who: Hex) => pub.readContract({ address: TOKEN, abi: erc20Abi, functionName: "balanceOf", args: [who] });
   const before = await bal(recipient);
   let r;
   if (opts.relayerUrl) {
@@ -292,19 +296,19 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
 async function main() {
   console.log(`pool ${POOL} (deployed at block ${DEPLOY_BLOCK}) | wallet ${account.address}`);
 
-  // 1. shield 1 TSLA
+  // 1. shield 1 token
   const amount = 1n * E18;
   const rho = randomField();
   const partial = partialCommitment(spend.npk, rho, 0n);
   const cm = completeCommitment(partial, asset, amount);
   const note: Note = { npk: spend.npk, asset, value: amount, rho, policyHash: 0n };
   const sealed = seal(note, cm);
-  const allowance = await pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "allowance", args: [account.address, POOL] });
+  const allowance = await pub.readContract({ address: TOKEN, abi: erc20Abi, functionName: "allowance", args: [account.address, POOL] });
   if (allowance < amount) {
-    const h = await wallet.writeContract({ address: TSLA, abi: erc20Abi, functionName: "approve", args: [POOL, amount] });
+    const h = await wallet.writeContract({ address: TOKEN, abi: erc20Abi, functionName: "approve", args: [POOL, amount] });
     await pub.waitForTransactionReceipt({ hash: h });
   }
-  const sr = await send("shield", [TSLA, amount, partial, bytesToHex(sealed)]);
+  const sr = await send("shield", [TOKEN, amount, partial, bytesToHex(sealed)]);
   console.log(`1. shield ${fmt(amount)}: ${explorer(sr.transactionHash)} (gas ${sr.gasUsed}, ciphertext ${sealed.length} B)`);
 
   // 2. sync + scan
@@ -337,8 +341,8 @@ async function main() {
     ({ tree } = await syncAndScan(s.r.blockNumber));
   }
 
-  const left = await pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "balanceOf", args: [POOL] });
-  console.log(`done: pool TSLA balance ${fmt(left)}`);
+  const left = await pub.readContract({ address: TOKEN, abi: erc20Abi, functionName: "balanceOf", args: [POOL] });
+  console.log(`done: pool ${SYMBOL} balance ${fmt(left)}`);
 }
 
 main().catch((e) => {
