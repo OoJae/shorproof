@@ -3,14 +3,19 @@
 #
 #   deploy/vps/deploy-relayer.sh <ssh-host>             # deploy / update
 #   deploy/vps/deploy-relayer.sh <ssh-host> --init-key  # first time: make the server's key
+#   deploy/vps/deploy-relayer.sh <ssh-host> --add-pool 0x…  # also serve another pool, then deploy
 #
 # The relayer's key lives only on the server, in /etc/shorproof/relayer.env (root, 0600).
 # --init-key generates it there, inside the image, and prints only the address to fund with
 # testnet ETH. It refuses to overwrite an existing file. The pool address and fees come from
 # the same file; edit it there (see services/relayer/src/config.ts for every setting).
 set -euo pipefail
-HOST="${1:?usage: deploy-relayer.sh <ssh-host> [--init-key]}"
+HOST="${1:?usage: deploy-relayer.sh <ssh-host> [--init-key | --add-pool <address>]}"
 MODE="${2:-deploy}"
+ADD_POOL="${3:-}"
+if [ "$MODE" = "--add-pool" ]; then
+  [[ "$ADD_POOL" =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "--add-pool needs a 0x pool address"; exit 1; }
+fi
 cd "$(dirname "$0")/../.."
 [ -z "$(git status --porcelain -- services/relayer packages)" ] || { echo "commit services/relayer/ and packages/ first"; exit 1; }
 IMAGE="shorproof-relayer:$(git rev-parse --short HEAD)"
@@ -53,6 +58,27 @@ REMOTE
   }
   retry init
   exit 0
+fi
+
+if [ "$MODE" = "--add-pool" ]; then
+  # Appends to RELAYER_EXTRA_POOLS in place (idempotent). Never prints the file: it holds the key.
+  addpool() {
+    "${SSH[@]}" "$HOST" "POOL=$ADD_POOL bash -s" <<'REMOTE'
+set -euo pipefail
+F=/etc/shorproof/relayer.env
+sudo test -f "$F" || { echo "$F is missing: run deploy-relayer.sh <host> --init-key first"; exit 1; }
+if sudo grep -qi "^RELAYER_EXTRA_POOLS=.*$POOL" "$F"; then
+  echo "pool already configured"
+elif sudo grep -q "^RELAYER_EXTRA_POOLS=" "$F"; then
+  sudo sed -i "s|^RELAYER_EXTRA_POOLS=\(.*\)\$|RELAYER_EXTRA_POOLS=\1,$POOL|; s|^RELAYER_EXTRA_POOLS=,|RELAYER_EXTRA_POOLS=|" "$F"
+  echo "pool appended to RELAYER_EXTRA_POOLS"
+else
+  echo "RELAYER_EXTRA_POOLS=$POOL" | sudo tee -a "$F" >/dev/null
+  echo "RELAYER_EXTRA_POOLS added"
+fi
+REMOTE
+  }
+  retry addpool
 fi
 
 swap() {
