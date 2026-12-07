@@ -15,7 +15,8 @@ type Props = { params: Promise<{ address: string }> };
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { address } = await params;
   const title = `Is ${shortAddress(decodeURIComponent(address))} Shorproof?`;
-  return { title, openGraph: { title }, twitter: { title } };
+  // Shareable, but kept out of search indexes: these pages are about individual wallets.
+  return { title, openGraph: { title }, twitter: { title }, robots: { index: false, follow: true } };
 }
 
 // Near-monochrome: copper only for an exposed key.

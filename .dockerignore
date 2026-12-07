@@ -1,0 +1,19 @@
+# Never send secrets or keys into a build context.
+.env
+.env.*
+!.env.example
+keystore/
+**/*.key
+
+# Not needed to build the site, and large.
+.git/
+**/node_modules/
+**/.next/
+.playwright-mcp/
+contracts/
+rust/
+circuits/**/target/
+**/target/
+vectors/
+docs/
+marketing/
