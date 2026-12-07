@@ -1,0 +1,27 @@
+{
+  "name": "@shorproof/pqauth",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hash-based (WOTS + Merkle) signer for PQAuthorizer: admin actions that a quantum computer can't forge.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "pqauth": "./src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "vectors": "tsx scripts/write-vectors.ts"
+  },
+  "dependencies": {
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

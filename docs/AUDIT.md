@@ -34,6 +34,7 @@ Also in scope is the verifier build. `circuits/scripts/build-verifier.sh` runs o
 | `contracts/src/tree/{PoseidonMerkleTree,MerkleZeros}.sol` | 128 | Incremental tree with roots computed on-chain, root history |
 | `contracts/src/adapters/UniV4SwapAdapter.sol` | 81 | Exact-input single-hop Uniswap v4 swaps, hookless pools only |
 | `contracts/src/periphery/V4MiniQuoter.sol` | 78 | V4Quoter-compatible quoting (testnet; mainnet uses Uniswap's) |
+| `contracts/src/gov/PQAuthorizer.sol` | 162 | Owner contract authorised by hash-based one-time signatures (WOTS w=16 + Merkle, keccak256); spec in [PQAUTH.md](PQAUTH.md). Signer: `packages/pqauth` |
 | `contracts/src/interfaces/*` | 95 | |
 
 **Out of scope:**
@@ -54,7 +55,7 @@ The off-chain code below is useful context, but not audited in this round:
 pnpm install
 cd circuits && ~/.nargo/bin/nargo test --workspace        # 35 tests
 circuits/scripts/build-verifier.sh swap                   # then compare with contracts/src/verifiers/generated/SwapVerifier.sol.sha256
-cd contracts && forge test                                # 163 tests, including invariant suites and real-proof fixtures
+cd contracts && forge test                                # 171 tests, including invariant suites and real-proof fixtures
 pnpm --filter @shorproof/sdk test                         # 59 tests; cross-language Poseidon2 vectors in vectors/
 ```
 
@@ -107,7 +108,7 @@ Agents:
 1. **Soundness is BN254.** A quantum computer, or a leaked SRS trapdoor, makes proofs forgeable.
    - Mitigations: TVL caps, outflow rate limits, the canaries, the hatch, and a public BN254 sunset date before mainnet scale.
    - Contract checks assume proofs may be forged and bound the damage. The invariant suites run with accept-everything verifiers for this reason.
-2. **Admin keys are secp256k1.** They are mitigated by long timelocks and restrict-only guardian powers. Hash-based admin signatures (`PQAuthorizer`) are Phase 3.
+2. **Admin keys are secp256k1 today.** They are mitigated by long timelocks and restrict-only guardian powers. `PQAuthorizer` (hash-based signatures) is built and in scope, but no deployed pool has handed ownership to it yet. The guardian stays an ordinary account: it can only restrict.
 3. **Day boundary.** Tickets are per UTC day, so an agent can use up to `2 × tickets_per_epoch` swaps inside any 24-hour window that straddles midnight.
 4. **The guardian can remove routes with no cooldown.** This is a liveness risk only: withdrawals and agent revocation never depend on routes.
 5. **Agents can trade badly within policy.** Examples: a low minimum, or fees to a relayer the agent controls. The loss is bounded by `(max_in + max_fee) × tickets_per_epoch` per day until revoked.
@@ -132,4 +133,7 @@ Agents:
   - Is commit-reveal sound against front-running?
   - Can the "earliest commit per nullifier wins" rule be griefed?
   - Is pro-rata rounding safe?
+- PQAuthorizer:
+  - Can a revealed signature be reused for any other call, at another index, after a rotation, or by re-entry?
+  - Do the tweaks and checksum give the intended one-time security?
 - Is the exit-floor arithmetic overflow-free for any `accounted < 2^112`, and does it always let note-backed funds drain within `EXIT_FLOOR_PERIOD`?

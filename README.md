@@ -26,6 +26,7 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: synced Pool v0, wallet scan matches on-chain root |
 | **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, live at https://app.shorproof.dev; strict CSP, no third-party requests except the RPC and relayer ([docs/WEB.md](docs/WEB.md)) |
 | **Private swaps + agent policies (Pool v2)**: swap circuit with in-note agent policies and daily tickets, Uniswap v4 adapter, partial notes | `circuits/swap`, `contracts/src/` | ✅ deployed on testnet; routes live 2026-12-09 after the 2-day timelock ([docs/SWAP.md](docs/SWAP.md)) |
+| **PQAuthorizer**: hash-based (WOTS + Merkle, keccak256) signatures for admin actions, so the Pool's owner isn't an elliptic-curve key | `contracts/src/gov`, `packages/pqauth` | ✅ built and tested on a testnet fork; ownership handover not done yet ([docs/PQAUTH.md](docs/PQAUTH.md)) |
 | **MCP server**: an AI client trades privately (quote, swap, balance, policy); proofs made locally; agent keys limited by an on-chain policy; no send/withdraw tools | `apps/mcp-server` | ✅ end-to-end on an anvil fork of testnet ([docs/MCP.md](docs/MCP.md)) |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).
