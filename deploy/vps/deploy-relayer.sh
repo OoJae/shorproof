@@ -41,7 +41,7 @@ read -r KEY ADDR < <(sudo docker run --rm --network none "$IMAGE" node -e \
 [[ "$KEY" =~ ^0x[0-9a-f]{64}$ && "$ADDR" =~ ^0x[0-9a-fA-F]{40}$ ]] || { echo "key generation failed"; exit 1; }
 sudo tee "$F" >/dev/null <<EOF
 RELAYER_PRIVATE_KEY=$KEY
-SHORPROOF_POOL_TESTNET=0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c
+SHORPROOF_POOL_TESTNET=0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad
 RELAYER_ALLOWED_ORIGIN=https://app.shorproof.dev
 RELAYER_MIN_FEES={"0xc9f9c86933092bbbfff3ccb4b105a4a94bf3bd4e":"1000000000000000"}
 EOF
