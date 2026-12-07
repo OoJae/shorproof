@@ -5,7 +5,7 @@
 #
 # Each deploy lands in /var/www/shorproof-app/releases/<git sha>; `current` is switched
 # atomically and the last three releases are kept for rollback. First-time server setup
-# (nginx site + certificate) is in docs/DEPLOY.md.
+# (nginx site + certificate) is in the ops runbook, kept outside this repo.
 set -euo pipefail
 HOST="${1:?usage: deploy-app.sh <ssh-host>}"
 cd "$(dirname "$0")/../.."

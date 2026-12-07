@@ -70,7 +70,7 @@ manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 - The production build was exercised under this policy: a real relayed withdrawal on testnet with zero CSP violations ([TESTNET.md](TESTNET.md)).
 
 ## Deploying (live since 2026-12-07)
-The static build is served at https://app.shorproof.dev from the same VPS as the site, and the public testnet relayer at https://relay.shorproof.dev. Server details are in [DEPLOY.md](DEPLOY.md#wallet-and-relayer-appshorproofdev-relayshorproofdev).
+The static build is served at https://app.shorproof.dev from the same VPS as the site, and the public testnet relayer at https://relay.shorproof.dev.
 - `deploy/vps/deploy-app.sh <ssh-host>` builds with `VITE_RELAYER_URL=https://relay.shorproof.dev`. It refuses to build if that URL and the RPC don't match `connect-src` in `nginx-app.conf`.
 - It uploads to `/var/www/shorproof-app/releases/<sha>`, switches `current` atomically, and keeps three releases.
 - Caching: hashed `assets/` and the fixed CRS are immutable; `index.html`, the circuit and the bb.js WASM are revalidated on every load.

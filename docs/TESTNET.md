@@ -44,7 +44,7 @@ v0 plus the emergency layer: guardian pause, per-asset outflow limits with an ex
   - Its key was generated on the server and never left it. It was funded with 0.002 testnet ETH (a relayed spend costs about 0.0001 ETH of gas), so it needs topping up now and then.
   - It takes a minimum fee of 0.001 of the withdrawn token on every asset, so nobody can make it relay for free.
   - Accepts browser requests only from `https://app.shorproof.dev`; nginx limits each visitor to 6 relays a minute.
-- Setup and updates: [DEPLOY.md](DEPLOY.md#wallet-and-relayer-appshorproofdev-relayshorproofdev).
+- Updates: `deploy/vps/deploy-app.sh` and `deploy/vps/deploy-relayer.sh`.
 
 ### End-to-end on v1
 | Step | Tx | Sender | Gas | Notes |

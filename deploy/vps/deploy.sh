@@ -4,7 +4,7 @@
 #
 #   deploy/vps/deploy.sh <ssh-host>
 #
-# First-time server setup (nginx site + certificate) is in docs/DEPLOY.md.
+# First-time server setup (nginx site + certificate) is in the ops runbook, kept outside this repo.
 set -euo pipefail
 HOST="${1:?usage: deploy.sh <ssh-host>}"
 cd "$(dirname "$0")/../.."

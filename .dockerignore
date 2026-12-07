@@ -16,7 +16,7 @@ circuits/**/target/
 **/target/
 vectors/
 docs/
-marketing/
+internal/
 
 # Wallet build inputs/outputs (fetched or generated; no image needs them).
 apps/web/dist/

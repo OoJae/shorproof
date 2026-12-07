@@ -1,5 +1,5 @@
 /**
- * Public $SHOR treasury facts. Every value here was read on-chain; marketing/TREASURY.md is the long-form ledger.
+ * Public $SHOR treasury facts, shown at /treasury. Every value here was read on-chain.
  * To log a fee claim, an outflow or a founder buy, add a row below and redeploy.
  */
 export const EXPLORER = "https://robinhoodchain.blockscout.com";

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Shorproof brand tokens (marketing/BRAND.md): warm onyx, bone, one copper accent. No green. */
+/* Shorproof brand tokens (shorproof.dev/brand): warm onyx, bone, one copper accent. No green. */
 @font-face {
   font-family: "Instrument Sans";
   src: url("./fonts/InstrumentSans-500.ttf") format("truetype");

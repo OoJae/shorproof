@@ -44,3 +44,6 @@ circuits/spikes/browser-prove/dist/
 
 # relayer: sealed order openings (batch solver)
 services/relayer/.data/
+
+# internal working docs (marketing, ops runbook): a separate private repo, never in this one
+internal/
