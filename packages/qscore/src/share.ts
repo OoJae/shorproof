@@ -7,7 +7,7 @@ export function shortAddress(a: string): string {
 }
 
 /** Pre-filled X post. Deliberately avoids promising anything about $SHOR. */
-export function shareText(r: Pick<QScoreResult, "status" | "totalUsd">, handle = "shorproof"): string {
+export function shareText(r: Pick<QScoreResult, "status" | "totalUsd">, handle = "ShorProof_dev"): string {
   const usd = formatUsd(r.totalUsd);
   switch (r.status) {
     case "exposed":

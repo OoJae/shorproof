@@ -362,6 +362,9 @@ export default function Home() {
                 or any other rights, and nothing here is a promise of value. Always verify the contract address.
                 Imitations exist.
               </p>
+              <Link href="/treasury" className="btn btn-ghost mt-8">
+                Fees and treasury <span className="arrow" aria-hidden>→</span>
+              </Link>
             </div>
           </div>
         </section>
