@@ -53,7 +53,7 @@ Everything comes from a **24-word recovery phrase made in the browser** (BIP-39 
 ## Proofs
 - **Language and prover:** Noir 1.0 with ZK UltraHonk (`-t evm`).
 - **Circuits:** ✅ `joinsplit` (2-in/2-out, membership, nullifiers, conservation, `ext_hash` binding the relayer, fee, recipient and deadline). 🔜 `swap`, 🔜 `agent_swap`.
-- **Verifiers:** generated verifiers go behind 🔜 `VerifierRegistry`, with a timelock of at least 14 days.
+- **Verifiers:** generated verifiers go behind `VerifierRegistry` (Pool v1), with a 14-day timelock.
 - **Where proving runs:** ✅ in the browser (`apps/web`): noir_js computes the witness and bb.js proves in a module web worker, multithreaded under COOP/COEP. A joinsplit proves in about 0.3 s on 10 threads. The circuit, CRS slice and prover WASM are all served from our own origin; the circuit and CRS are checked against pinned hashes ([WEB.md](WEB.md)).
 
 ## Flows (`contracts/src/Pool.sol`: shield and joinsplit ✅ on testnet, see docs/TESTNET.md)
@@ -69,11 +69,17 @@ Everything comes from a **24-word recovery phrase made in the browser** (BIP-39 
 - **Relayer ✅ (testnet)** (`services/relayer`): checks its fee policy, simulates the exact `transact`, submits from its own key, and logs only tx hashes. The fee is bound to the relayer's address in the proof's `ext_hash`.: submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
 - **Indexer** (`services/indexer` 🔜): clients download the whole tree and never request a single path. Today the SDK syncs straight from Pool events ✅.
 
-## Emergency layer 🔜
-- **Guardian pause:** restrict-only, and it expires automatically after at most 7 days.
-- **Shor Bounty canaries** (BN254 trapdoor τ, and a secp256k1 nothing-up-my-sleeve point): commit-reveal claims, paid in ETH, and a successful claim triggers the hatch.
-- **Hatch:** can't be undone. Claims only count notes under a pre-trigger checkpoint root. Users commit `H(nf, recipient, salt)`, then reveal; reveals are checked with pure Poseidon2 and payouts are pro-rata.
-- **Primary defence:** TVL caps and per-asset withdrawal rate limits (`AssetRegistry`).
+## Emergency layer ✅ (Pool v1: `contracts/src/Pool.sol`, `contracts/src/emergency/`; full spec in [EMERGENCY.md](EMERGENCY.md))
+- **Guardian pause:** restrict-only. A pause expires by itself after at most 7 days, and a cooldown guarantees at least 7 unpaused days in any 14. The guardian can also cancel pending verifier swaps and queued loosenings.
+- **Per-asset limits (in Pool):** a deposit cap on the accounted balance, and an outflow rate limit.
+  - Tightening applies at once; loosening waits 2 days and must be applied within 7 days after that.
+  - An exit floor keeps users able to leave whatever the owner sets: about balance / 2 days. It is based on `min(accounted, balanceOf)`, so donations can't raise it.
+- **Verifiers:** behind `VerifierRegistry`, with a 14-day timelock and a 7-day execution window. Only for replacing a verifier of the same relation: changing any key, note or nullifier derivation needs a new Pool.
+- **Shor Bounty canaries** (BN254 trapdoor τ, and a secp256k1 nothing-up-my-sleeve point): commit-reveal claims bound to the claimant, paid in ETH. A successful claim triggers the hatch.
+- **Hatch:** can't be undone; triggered by a canary, or by the owner after 14 days' notice.
+  - Claims only count notes under the checkpoint root taken at the trigger.
+  - Users commit `keccak(sk, nf, recipient, salt)` for every note during a 30-day window, then reveal `sk` and the note opening. Reveals are checked with pure Poseidon2, and payouts are pro-rata.
+  - A claim publishes `sk` (see "What a hatch claim reveals" in EMERGENCY.md), which is why keys are bound to the chain id.
 
 ## AI agents 🔜
 - **Policy:** `policy_hash` sits inside the note and is proven privately. A policy covers allowlists, a per-swap cap, `max_fee` and an expiry.

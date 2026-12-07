@@ -1,58 +1,33 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.30;
 
-import {Test, console2} from "forge-std/Test.sol";
+import {console2} from "forge-std/Test.sol";
 import {Pool} from "../src/Pool.sol";
-import {PoseidonMerkleTree} from "../src/tree/PoseidonMerkleTree.sol";
-import {IVerifier} from "../src/interfaces/IVerifier.sol";
-import {JoinsplitVerifier} from "../src/verifiers/generated/JoinsplitVerifier.sol";
-import {MockERC20} from "./mocks/MockERC20.sol";
+import {Canaries} from "../src/emergency/Canaries.sol";
+import {MockVerifier} from "./mocks/MockVerifier.sol";
+import {V1Fixture} from "./helpers/V1Fixture.sol";
 
 /// End-to-end with a REAL proof: the scenario (test/fixtures/joinsplit/scenario.json) was built by
 /// packages/sdk/scripts/make-joinsplit-fixture.ts and proven by circuits/scripts/build-verifier.sh.
-contract PoolTest is Test {
-    uint256 constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
-
-    string sc;
-    Pool pool;
-    MockERC20 token;
-    address alice = makeAddr("alice");
-
+/// v1: the verifier is read from the VerifierRegistry; the emergency layer is wired in.
+contract PoolTest is V1Fixture {
     function setUp() public {
-        sc = vm.readFile("test/fixtures/joinsplit/scenario.json");
-        vm.chainId(vm.parseJsonUint(sc, ".chainId"));
-        JoinsplitVerifier verifier = new JoinsplitVerifier();
-        address poolAddr = vm.parseJsonAddress(sc, ".pool");
-        address tokenAddr = vm.parseJsonAddress(sc, ".token");
-        deployCodeTo("Pool.sol:Pool", abi.encode(IVerifier(address(verifier)), address(this)), poolAddr);
-        deployCodeTo("MockERC20.sol:MockERC20", tokenAddr);
-        pool = Pool(poolAddr);
-        token = MockERC20(tokenAddr);
-        pool.setAsset(tokenAddr, true, uint128(1_000e18));
-        token.mint(alice, 1_000e18);
-        vm.prank(alice);
-        token.approve(poolAddr, type(uint256).max);
+        _deployRealFixture(Canaries(payable(address(0))));
     }
 
+    /// Same as v0 (no tree mirroring), so the logged shield gas is comparable.
     function _shield() internal returns (uint256 leaf) {
         vm.prank(alice);
-        leaf = pool.shield(address(token), uint128(vm.parseJsonUint(sc, ".shieldAmount")), vm.parseJsonUint(sc, ".partialNote"), hex"5e1f");
+        leaf = pool.shield(
+            address(token),
+            uint128(vm.parseJsonUint(sc, ".shieldAmount")),
+            vm.parseJsonUint(sc, ".partialNote"),
+            hex"5e1f"
+        );
     }
 
     function _tx() internal view returns (Pool.Transaction memory t) {
-        t.proof = vm.readFileBinary("test/fixtures/joinsplit/proof");
-        t.root = vm.parseJsonUint(sc, ".rootAfterShield");
-        uint256[] memory nf = vm.parseJsonUintArray(sc, ".nullifiers");
-        uint256[] memory cm = vm.parseJsonUintArray(sc, ".commitments");
-        t.nullifiers = [nf[0], nf[1]];
-        t.commitments = [cm[0], cm[1]];
-        t.token = address(token);
-        t.publicOut = uint128(vm.parseJsonUint(sc, ".publicOut"));
-        t.fee = uint128(vm.parseJsonUint(sc, ".fee"));
-        t.recipient = vm.parseJsonAddress(sc, ".recipient");
-        t.relayer = vm.parseJsonAddress(sc, ".relayer");
-        t.deadline = uint64(vm.parseJsonUint(sc, ".deadline"));
-        t.encryptedOutputs = [vm.parseJsonBytes(sc, ".encryptedOutputs[0]"), vm.parseJsonBytes(sc, ".encryptedOutputs[1]")];
+        t = _fixtureTx();
     }
 
     // ------------------------------------------------------------------ happy path
@@ -68,7 +43,10 @@ contract PoolTest is Test {
 
     function test_extHashMatchesSdk() public view {
         Pool.Transaction memory t = _tx();
-        assertEq(pool.extHash(t.recipient, t.relayer, t.deadline, t.encryptedOutputs), vm.parseJsonUint(sc, ".extHash"));
+        assertEq(
+            pool.extHash(t.recipient, t.relayer, t.deadline, t.encryptedOutputs),
+            vm.parseJsonUint(sc, ".extHash")
+        );
     }
 
     function test_realProof_transferAndUnshield() public {
@@ -170,13 +148,13 @@ contract PoolTest is Test {
     // ------------------------------------------------------------------ shield rules
 
     function test_capEnforced() public {
-        pool.setAsset(address(token), true, 50e18);
+        pool.setAsset(address(token), true, 50e18, CAPACITY, REFILL); // tightening: immediate
         vm.expectRevert(Pool.CapExceeded.selector);
         _shield();
     }
 
     function test_shieldDisabled() public {
-        pool.setAsset(address(token), false, 1_000e18);
+        pool.setAsset(address(token), false, 1_000e18, CAPACITY, REFILL);
         vm.expectRevert(Pool.ShieldDisabled.selector);
         _shield();
     }
@@ -195,7 +173,7 @@ contract PoolTest is Test {
 
     function test_delistingNeverTrapsFunds() public {
         _shield();
-        pool.setAsset(address(token), false, 0); // owner stops deposits...
+        pool.setAsset(address(token), false, 0, CAPACITY, REFILL); // owner stops deposits...
         pool.transact(_tx()); // ...but withdrawals still work
         assertEq(token.balanceOf(vm.parseJsonAddress(sc, ".recipient")), 7e18);
     }
@@ -203,7 +181,7 @@ contract PoolTest is Test {
     function test_onlyOwnerConfiguresAssets() public {
         vm.prank(alice);
         vm.expectRevert(Pool.NotOwner.selector);
-        pool.setAsset(address(token), true, type(uint128).max);
+        pool.setAsset(address(token), true, type(uint128).max, CAPACITY, REFILL);
     }
 
     function test_twoStepOwnership() public {
@@ -212,5 +190,67 @@ contract PoolTest is Test {
         vm.prank(alice);
         pool.acceptOwnership();
         assertEq(pool.owner(), alice);
+        assertEq(registry.pool(), address(pool));
+        // the registry follows the pool's owner
+        MockVerifier v = new MockVerifier(false);
+        vm.prank(alice);
+        registry.propose(JOINSPLIT, address(v));
+    }
+
+    // ------------------------------------------------------------------ v1: emergency layer on the real proof
+
+    function test_v1_wiring() public view {
+        assertEq(address(pool.registry()), address(registry));
+        assertEq(pool.canaries(), address(canaries));
+        assertEq(pool.hatch(), address(hatch));
+        assertEq(address(pool.joinsplitVerifier()), registry.verifierOf(JOINSPLIT));
+        assertEq(pool.guardian(), guardian);
+    }
+
+    function test_v1_realProof_rateLimitedThenLoosened() public {
+        _shield();
+        // Tighten the bucket below the 10e18 outflow (7 out + 3 fee): applies at once.
+        pool.setAsset(address(token), true, CAP, 9e18, 0);
+        vm.expectRevert(Pool.RateLimited.selector);
+        pool.transact(_tx());
+        // Loosening back is queued for 2 days; even then the proof still waits.
+        pool.setAsset(address(token), true, CAP, 10e18, 0);
+        vm.warp(block.timestamp + pool.LOOSEN_DELAY() - 1);
+        vm.expectRevert(Pool.TooEarly.selector);
+        pool.applyAssetChange(address(token));
+        vm.warp(block.timestamp + 1);
+        pool.applyAssetChange(address(token));
+        pool.transact(_tx());
+        assertEq(token.balanceOf(vm.parseJsonAddress(sc, ".recipient")), 7e18);
+    }
+
+    function test_v1_realProof_pauseBlocksThenExpires() public {
+        _shield();
+        uint256 max = pool.MAX_PAUSE();
+        Pool.Transaction memory t = _tx();
+        vm.prank(guardian);
+        pool.pause(max);
+        vm.expectRevert(Pool.Paused.selector);
+        pool.transact(t);
+        vm.warp(block.timestamp + max); // expires by itself
+        pool.transact(t);
+    }
+
+    function test_v1_realProof_hatchBlocksTransact() public {
+        _shield();
+        _triggerHatchByGovernance();
+        vm.expectRevert(Pool.HatchActive.selector);
+        pool.transact(_tx());
+    }
+
+    function test_v1_realProof_verifierSwapNeedsTimelock() public {
+        _shield();
+        MockVerifier rejectAll = new MockVerifier(false);
+        registry.propose(JOINSPLIT, address(rejectAll));
+        vm.warp(block.timestamp + registry.MIN_DELAY());
+        registry.execute(JOINSPLIT);
+        // Pool reads the registry on every transact: the swapped-in verifier now decides.
+        vm.expectRevert(Pool.InvalidProof.selector);
+        pool.transact(_tx());
     }
 }
