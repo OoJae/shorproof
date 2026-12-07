@@ -94,7 +94,14 @@ async function submit(s: Submission): Promise<RelayResult> {
   } catch (e) {
     throw new RelayError(422, `simulation reverted: ${revertReason(e)}`);
   }
-  const txHash = await broadcast();
+  let txHash: Hex;
+  try {
+    txHash = await broadcast();
+  } catch (e) {
+    // e.g. out of gas funds or a nonce race: the user's proof is fine, so say so and let them retry.
+    console.log(`broadcast failed: ${e instanceof BaseError ? e.shortMessage : "unknown"}`);
+    throw new RelayError(503, `relayer couldn't broadcast (${e instanceof BaseError ? e.shortMessage : "unknown error"}); retry later`);
+  }
   try {
     const r = await pub.waitForTransactionReceipt({ hash: txHash, timeout: 60_000 });
     console.log(`relayed ${txHash} ${r.status} gas=${r.gasUsed}`);

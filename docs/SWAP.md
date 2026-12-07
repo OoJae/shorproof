@@ -111,6 +111,16 @@ Per (chain, pool) and derived from the recovery-phrase entropy (none from `sk`, 
 
 Including the pool address means a hatch claim in one pool reveals nothing that spends in another. This closes the pre-mainnet item in [EMERGENCY.md](EMERGENCY.md). The cost is that addresses are per pool, so a new pool gives users new addresses. Addresses now carry the pool (address version 2), and wallets refuse to pay an address into a different pool.
 
+## Testnet rollout
+1. **Dry run:** `forge script script/DeployPoolV2.s.sol --rpc-url <testnet>` (no `--broadcast`). Last run: 44.4M gas, at most 0.0009 ETH.
+2. **Rehearsal on a fork** (2026-12-07, passed): `anvil --fork-url <testnet> --code-size-limit 98304`, broadcast the script to the fork, turn the AMZN/AMD route on with `anvil_setStorageAt` (`routeAllowed` is slot 1068) instead of waiting two days, run a relayer against the fork, then `E2E_RPC_URL=… E2E_DEPLOYMENT=… E2E_RELAYER_URL=… pnpm --filter @shorproof/sdk e2e:swap`.
+   - All five steps passed with real proofs: shield, owner swap (the quote matched the executed output exactly), fund agent 0 under a policy, agent swap (ticket 0 of 3), and owner revoke. Each wallet found its notes by syncing Pool events.
+   - Gas on the fork: swaps about 4.87M, joinsplits about 4.64M.
+3. **Deploy** with `--broadcast`, write `deployments/testnet-pool-v2.json` (pool, deploy block, quoter, routes), and add the pool to the public relayer with `RELAYER_EXTRA_POOLS`.
+4. **After 2 days**, within 7: `forge script script/DeployPoolV2.s.sol --sig "applyRoutes(address)" <pool> --broadcast`.
+5. **Prove it live:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/sdk e2e:swap`.
+6. **Then switch the web wallet** to v2 (per-pool keys, v2 addresses, swaps). Not before: the wallet build carries the v2 joinsplit circuit, which v1's verifier rejects.
+
 ## Migration from v1
 v1 notes are withdrawn from v1 (through the relayer, to a fresh address) and deposited into v2. The deposit is public, so the amounts can be matched. Splitting into round amounts and waiting helps. On testnet it doesn't matter. Before mainnet, the only pool should be the one launched.
 

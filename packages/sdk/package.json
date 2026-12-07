@@ -16,7 +16,8 @@
     "gen:abi": "tsx scripts/gen-abi.ts",
     "balance:testnet": "tsx scripts/balance-testnet.ts",
     "shield:to": "tsx scripts/shield-to.ts",
-    "fixture:swap": "tsx scripts/make-swap-fixture.ts"
+    "fixture:swap": "tsx scripts/make-swap-fixture.ts",
+    "e2e:swap": "tsx scripts/e2e-swap-testnet.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",
