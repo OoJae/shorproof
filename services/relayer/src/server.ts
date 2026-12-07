@@ -1,7 +1,8 @@
 /**
- * Shorproof relayer (testnet). POST /relay with a joinsplit; the relayer checks its fee policy,
- * simulates the exact `Pool.transact` call (which runs the on-chain ZK verifier), and only then
- * broadcasts from its own key. Your wallet never appears in the spending transaction.
+ * Shorproof relayer (testnet). POST /relay with a joinsplit, or POST /swap with a swap (Pool v2);
+ * the relayer checks its fee policy, simulates the exact `Pool.transact` / `Pool.swap` call
+ * (which runs the on-chain ZK verifier), and only then broadcasts from its own key. Your wallet
+ * never appears in the spending transaction. Bodies may name a `pool` from `/info.pools`.
  *
  * Privacy: this process never logs IPs, request bodies, recipients or nullifiers. It logs
  * only tx hashes and outcomes. Rate limiting is global (a bounded queue), not per-IP.
@@ -21,13 +22,17 @@ import {
   type RelayResult,
   type RelayTransaction,
   type RelayerInfo,
+  type SwapRelayTransaction,
+  type Hex,
   parseRelayTransaction,
+  parseRequestPool,
+  parseSwapRelayTransaction,
   poolAbi,
 } from "@shorproof/sdk";
 import { loadConfig } from "./config";
-import { checkPolicy } from "./policy";
+import { checkPolicy, checkSwapPolicy, selectPool } from "./policy";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const envFile = join(dirname(fileURLToPath(import.meta.url)), "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const cfg = loadConfig(process.env);
@@ -40,6 +45,7 @@ const info: RelayerInfo = {
   version: VERSION,
   chainId: cfg.chainId,
   pool: cfg.pool,
+  pools: cfg.pools,
   relayer: account.address,
   minFees: Object.fromEntries(Object.entries(cfg.minFees).map(([k, v]) => [k, v.toString()])),
   defaultMinFee: cfg.defaultMinFee.toString(),
@@ -66,25 +72,29 @@ function revertReason(e: unknown): string {
   return "simulation failed";
 }
 
-async function submit(t: RelayTransaction): Promise<RelayResult> {
-  const { isListed } = await readAsset(t.token);
+type Submission = { pool: Hex; kind: "transact"; tx: RelayTransaction } | { pool: Hex; kind: "swap"; tx: SwapRelayTransaction };
+
+async function submit(s: Submission): Promise<RelayResult> {
+  const token = s.kind === "transact" ? s.tx.token : s.tx.tokenIn;
+  const { isListed } = await readAsset(s.pool, token);
   if (!isListed) throw new RelayError(422, "token is not listed in the pool");
   const balance = await pub.getBalance({ address: account.address });
   if (balance < cfg.minEthBalanceWei) throw new RelayError(503, "relayer is out of gas funds");
 
-  let request;
+  // Simulate the exact call (this runs the on-chain verifier); broadcast only what simulated.
+  let broadcast: () => Promise<Hex>;
   try {
-    ({ request } = await pub.simulateContract({
-      address: cfg.pool,
-      abi: poolAbi,
-      functionName: "transact",
-      args: [t],
-      account,
-    }));
+    if (s.kind === "transact") {
+      const { request } = await pub.simulateContract({ address: s.pool, abi: poolAbi, functionName: "transact", args: [s.tx], account });
+      broadcast = () => wallet.writeContract(request);
+    } else {
+      const { request } = await pub.simulateContract({ address: s.pool, abi: poolAbi, functionName: "swap", args: [s.tx], account });
+      broadcast = () => wallet.writeContract(request);
+    }
   } catch (e) {
     throw new RelayError(422, `simulation reverted: ${revertReason(e)}`);
   }
-  const txHash = await wallet.writeContract(request);
+  const txHash = await broadcast();
   try {
     const r = await pub.waitForTransactionReceipt({ hash: txHash, timeout: 60_000 });
     console.log(`relayed ${txHash} ${r.status} gas=${r.gasUsed}`);
@@ -95,8 +105,8 @@ async function submit(t: RelayTransaction): Promise<RelayResult> {
   }
 }
 
-async function readAsset(token: `0x${string}`): Promise<{ isListed: boolean }> {
-  const [listed] = await pub.readContract({ address: cfg.pool, abi: poolAbi, functionName: "assets", args: [token] });
+async function readAsset(pool: Hex, token: Hex): Promise<{ isListed: boolean }> {
+  const [listed] = await pub.readContract({ address: pool, abi: poolAbi, functionName: "assets", args: [token] });
   return { isListed: listed };
 }
 
@@ -133,7 +143,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "OPTIONS") return send(res, 204, {});
     if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true });
     if (req.method === "GET" && path === "/info") return send(res, 200, info);
-    if (req.method === "POST" && path === "/relay") {
+    if (req.method === "POST" && (path === "/relay" || path === "/swap")) {
       let body: unknown;
       try {
         body = JSON.parse(await readBody(req));
@@ -141,9 +151,19 @@ const server = createServer(async (req, res) => {
         if (e instanceof RelayError) throw e;
         throw new RelayError(400, "invalid JSON");
       }
-      const t = parseRelayTransaction(body);
-      checkPolicy(t, cfg, account.address, Math.floor(Date.now() / 1000));
-      return send(res, 200, await enqueue(() => submit(t)));
+      const pool = selectPool(parseRequestPool(body), cfg);
+      const now = Math.floor(Date.now() / 1000);
+      let s: Submission;
+      if (path === "/relay") {
+        const tx = parseRelayTransaction(body);
+        checkPolicy(tx, cfg, account.address, now);
+        s = { pool, kind: "transact", tx };
+      } else {
+        const tx = parseSwapRelayTransaction(body);
+        checkSwapPolicy(tx, cfg, account.address, now);
+        s = { pool, kind: "swap", tx };
+      }
+      return send(res, 200, await enqueue(() => submit(s)));
     }
     send(res, 404, { error: "not found" });
   } catch (e) {
@@ -154,5 +174,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(cfg.port, () => {
-  console.log(`shorproof relayer ${VERSION} on :${cfg.port} | chain ${cfg.chainId} | pool ${cfg.pool} | relayer ${account.address}`);
+  console.log(`shorproof relayer ${VERSION} on :${cfg.port} | chain ${cfg.chainId} | pools ${cfg.pools.join(",")} | relayer ${account.address}`);
 });

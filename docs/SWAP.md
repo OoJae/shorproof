@@ -93,6 +93,13 @@ Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their 
 - **Adapter:** stored in the `VerifierRegistry` under `SWAP_ADAPTER`, so replacing it has the same 14-day timelock as a verifier. The v4 adapter accepts only hookless pools on its PoolManager and exact-input single-hop swaps, and reverts unless the whole input is used.
 - **Hatch v2:** claims for policy notes need the owner's key, not the agent's, so an agent can't claim its sub-account's notes to its own address.
 
+## Relayer (`POST /swap`)
+`services/relayer` 0.2.0 relays swaps as it relays joinsplits: it parses the body strictly, checks its rules, simulates the exact `Pool.swap` call (which runs the verifier) and broadcasts only what simulated.
+- **Fee:** paid in `tokenIn`, at least the relayer's minimum for that token (`/info`).
+- **Epoch:** the proof's `epoch` must be today's UTC day, and the relayer refuses swaps in the last minute of a day so they can't land in the next one and revert. The wallet re-proves with a new ticket.
+- **Pools:** one relayer can serve several pools (`/info.pools`, set with `RELAYER_EXTRA_POOLS`). A request names its pool with `pool`; without it, the default pool is used, so the Pool v1 wallet keeps working unchanged.
+- **Trust:** the relayer sees the swap before it lands and could trade ahead of it. `minAmountOut` is bound into the proof, so that caps the cost. Wallets should set it from a fresh quote with tight slippage.
+
 ## Keys
 
 Per (chain, pool) and derived from the recovery-phrase entropy (none from `sk`, because a hatch claim publishes `sk`), in `packages/sdk/src/account.ts`:

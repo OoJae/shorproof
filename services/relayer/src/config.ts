@@ -4,7 +4,10 @@ export interface RelayerConfig {
   privateKey: Hex;
   rpcUrl: string;
   chainId: number;
+  /** Default pool: requests without `pool` go here. */
   pool: Hex;
+  /** Every pool served (the default first). */
+  pools: Hex[];
   port: number;
   /** token (lowercase) -> min fee in raw units */
   minFees: Record<string, bigint>;
@@ -28,11 +31,22 @@ export function loadConfig(env: NodeJS.ProcessEnv): RelayerConfig {
   for (const [k, v] of Object.entries(JSON.parse(env.RELAYER_MIN_FEES ?? "{}") as Record<string, string>)) {
     minFees[k.toLowerCase()] = BigInt(v);
   }
+  const addr = (v: string, what: string): Hex => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(v)) throw new Error(`${what}: not an address`);
+    return v.toLowerCase() as Hex;
+  };
+  const pool = addr(need(env, "SHORPROOF_POOL_TESTNET"), "SHORPROOF_POOL_TESTNET");
+  const extra = (env.RELAYER_EXTRA_POOLS ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => addr(x, "RELAYER_EXTRA_POOLS"));
   return {
     privateKey: need(env, "RELAYER_PRIVATE_KEY") as Hex,
     rpcUrl: env.ROBINHOOD_TESTNET_RPC_URL ?? "https://rpc.testnet.chain.robinhood.com",
     chainId,
-    pool: need(env, "SHORPROOF_POOL_TESTNET").toLowerCase() as Hex,
+    pool,
+    pools: [pool, ...extra.filter((p) => p !== pool)],
     port: Number(env.RELAYER_PORT ?? 8787),
     minFees,
     defaultMinFee: BigInt(env.RELAYER_DEFAULT_MIN_FEE ?? "0"),
