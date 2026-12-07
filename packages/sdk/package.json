@@ -17,7 +17,8 @@
     "balance:testnet": "tsx scripts/balance-testnet.ts",
     "shield:to": "tsx scripts/shield-to.ts",
     "fixture:swap": "tsx scripts/make-swap-fixture.ts",
-    "e2e:swap": "tsx scripts/e2e-swap-testnet.ts"
+    "e2e:swap": "tsx scripts/e2e-swap-testnet.ts",
+    "fixture:batch": "tsx scripts/make-batch-fixture.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",
