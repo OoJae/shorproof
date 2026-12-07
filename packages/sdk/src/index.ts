@@ -5,3 +5,4 @@ export * from "./tree";
 export * from "./joinsplit";
 export * from "./abi/pool";
 export * from "./relayer";
+export * from "./scanner";

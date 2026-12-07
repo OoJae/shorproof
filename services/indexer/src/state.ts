@@ -1,0 +1,137 @@
+/**
+ * The indexer's view of one Pool: every leaf in order (commitment + ciphertext) and every
+ * spent nullifier. Pure state, no I/O. Data becomes visible to clients only after `publish`,
+ * which the syncer calls once the local root matches the chain.
+ */
+import { MerkleTree, type Hex } from "@shorproof/sdk";
+
+export interface Leaf {
+  cm: bigint;
+  ct: Hex;
+}
+
+/** One Shielded or Transacted log, decoded. */
+export interface PoolEvent {
+  block: bigint;
+  logIndex: number;
+  firstLeaf: number;
+  leaves: Leaf[];
+  nullifiers: bigint[]; // empty for Shielded
+}
+
+export interface Published {
+  leafCount: number;
+  nullifierCount: number;
+  root: bigint;
+  syncedBlock: bigint;
+}
+
+export interface Snapshot {
+  version: 1;
+  chainId: number;
+  pool: string;
+  syncedBlock: string;
+  leaves: { cm: string; ct: string }[];
+  nullifiers: string[];
+}
+
+export const sortEvents = (evs: PoolEvent[]): PoolEvent[] =>
+  [...evs].sort((a, b) => (a.block === b.block ? a.logIndex - b.logIndex : a.block < b.block ? -1 : 1));
+
+export class PoolState {
+  readonly leaves: Leaf[] = [];
+  readonly nullifiers: bigint[] = [];
+  private tree = new MerkleTree();
+  syncedBlock: bigint;
+  private pub: Published;
+
+  constructor(startBlock: bigint) {
+    this.syncedBlock = startBlock;
+    this.pub = { leafCount: 0, nullifierCount: 0, root: this.tree.root(), syncedBlock: startBlock };
+  }
+
+  get root(): bigint {
+    return this.tree.root();
+  }
+
+  get published(): Published {
+    return this.pub;
+  }
+
+  /**
+   * Apply all events for blocks (syncedBlock, toBlock]. Validates the whole batch before
+   * touching state: every event must start exactly where the previous one ended.
+   */
+  apply(events: PoolEvent[], toBlock: bigint): void {
+    if (toBlock < this.syncedBlock) throw new Error(`toBlock ${toBlock} is behind syncedBlock ${this.syncedBlock}`);
+    const sorted = sortEvents(events);
+    let expect = this.leaves.length;
+    for (const ev of sorted) {
+      if (ev.block <= this.syncedBlock || ev.block > toBlock) throw new Error(`event at block ${ev.block} outside range`);
+      if (ev.firstLeaf !== expect) throw new Error(`leaf gap: expected ${expect}, event starts at ${ev.firstLeaf}`);
+      expect += ev.leaves.length;
+    }
+    for (const ev of sorted) {
+      for (const l of ev.leaves) {
+        this.tree.insert(l.cm);
+        this.leaves.push(l);
+      }
+      this.nullifiers.push(...ev.nullifiers);
+    }
+    this.syncedBlock = toBlock;
+  }
+
+  /** Make the current state visible to clients. Call only after checking `root` on-chain. */
+  publish(): void {
+    this.pub = {
+      leafCount: this.leaves.length,
+      nullifierCount: this.nullifiers.length,
+      root: this.tree.root(),
+      syncedBlock: this.syncedBlock,
+    };
+  }
+
+  /** Drop everything after the published state (e.g. the RPC served a short log range). */
+  rollback(): void {
+    const { leafCount, nullifierCount, syncedBlock } = this.pub;
+    this.leaves.length = leafCount;
+    this.nullifiers.length = nullifierCount;
+    this.syncedBlock = syncedBlock;
+    this.tree = new MerkleTree();
+    for (const l of this.leaves) this.tree.insert(l.cm);
+  }
+
+  toSnapshot(chainId: number, pool: string): Snapshot {
+    const { leafCount, nullifierCount, syncedBlock } = this.pub;
+    return {
+      version: 1,
+      chainId,
+      pool: pool.toLowerCase(),
+      syncedBlock: syncedBlock.toString(),
+      leaves: this.leaves.slice(0, leafCount).map((l) => ({ cm: `0x${l.cm.toString(16)}`, ct: l.ct })),
+      nullifiers: this.nullifiers.slice(0, nullifierCount).map((n) => `0x${n.toString(16)}`),
+    };
+  }
+
+  /** Restore a snapshot. The caller must re-check `root` on-chain before trusting it. */
+  static fromSnapshot(s: Snapshot, chainId: number, pool: string): PoolState {
+    if (s.version !== 1 || s.chainId !== chainId || s.pool !== pool.toLowerCase()) {
+      throw new Error("snapshot is for a different pool");
+    }
+    const st = new PoolState(BigInt(s.syncedBlock));
+    for (const l of s.leaves) {
+      st.tree.insert(BigInt(l.cm));
+      st.leaves.push({ cm: BigInt(l.cm), ct: l.ct as Hex });
+    }
+    st.nullifiers.push(...s.nullifiers.map((n) => BigInt(n)));
+    return st;
+  }
+}
+
+/** Parse `from`/`limit` query params; clamp limit to [1, max]. */
+export function pageParams(url: URL, max: number): { from: number; limit: number } | null {
+  const from = Number(url.searchParams.get("from") ?? "0");
+  const limit = Number(url.searchParams.get("limit") ?? String(max));
+  if (!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(limit) || limit < 1) return null;
+  return { from, limit: Math.min(limit, max) };
+}

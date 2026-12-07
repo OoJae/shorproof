@@ -13,7 +13,8 @@
     "gen:solidity": "tsx scripts/gen-solidity.ts",
     "fixture:joinsplit": "tsx scripts/make-joinsplit-fixture.ts",
     "e2e:testnet": "tsx scripts/e2e-testnet.ts",
-    "gen:abi": "tsx scripts/gen-abi.ts"
+    "gen:abi": "tsx scripts/gen-abi.ts",
+    "balance:testnet": "tsx scripts/balance-testnet.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

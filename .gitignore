@@ -34,3 +34,6 @@ keystore/
 
 # per-run witnesses (contain spending keys)
 circuits/**/Prover_*.toml
+
+# indexer snapshots
+services/indexer/.data/

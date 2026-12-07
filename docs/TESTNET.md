@@ -24,6 +24,18 @@ Deploy script: `contracts/script/DeployPool.s.sol`. It refuses any chain except 
 
 The wallet rebuilds the tree from `Shielded`/`Transacted` events, finds its notes by X-Wing trial decryption, and checks that its local root equals `Pool.currentRoot()` at the same block before proving.
 
+## Indexer: scanning without asking about your notes
+`services/indexer` follows the Pool's logs and serves every leaf (commitment and ciphertext) and every spent nullifier. Every client gets the same pages, so the indexer can't tell which notes are whose. It publishes data only after its rebuilt root matches `Pool.currentRoot()` at the synced block; on any mismatch it rolls back and retries.
+
+```sh
+pnpm --filter @shorproof/indexer start              # :8788, snapshot in services/indexer/.data/
+pnpm --filter @shorproof/sdk balance:testnet        # scan with the e2e wallet's note keys
+```
+
+First live sync (2026-12-07): 15 leaves, 12 nullifiers, root matched the chain. The wallet scan took 118 ms, its root passed `isKnownRoot`, and it found 15 notes, all spent.
+
+The e2e script still checks each nullifier with its own `nullifierSpent` RPC call. That tells the RPC which nullifiers are yours; wallets should use the indexer's full list instead.
+
 **Cost at today's mainnet gas (~0.02 gwei, ETH ≈ $1,430):** a shield ≈ 1.0M gas ≈ $0.03. A private transfer or unshield ≈ 4.6M gas ≈ $0.13. Verification is ~3.5M of that; the Poseidon2 tree update (2 leaves + root) is ~0.9M.
 
 ## Relayed run: the deposit wallet never touches the spend
@@ -46,7 +58,7 @@ The wallet rebuilds the tree from `Shielded`/`Transacted` events, finds its note
 - **The fee is paid in the withdrawn token.** That's fine now, but the relayer then has to sell stock tokens to cover its ETH gas.
 
 ## What v0 does NOT do yet (be honest about this in public)
-- **The relayer is a single local service.** It isn't deployed as a public endpoint yet.
+- **The relayer and indexer are local services.** Neither is deployed as a public endpoint yet. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **No emergency layer.** There's no guardian pause, canaries, hatch or withdrawal rate limits yet; deposits are limited only by the per-asset cap.
 - **Verifier is immutable in v0.** `VerifierRegistry` with its ≥14-day timelock comes later. Upgrading today means deploying a new Pool.
 - **Issuer controls apply.** The Stock token's pause, blocklist and `adminBurn` can freeze or burn pool-held tokens (`docs/spikes/PHASE0.md` §5).
