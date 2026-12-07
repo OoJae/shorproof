@@ -10,6 +10,7 @@ import {IPoolEmergency} from "../src/interfaces/IPoolEmergency.sol";
 import {ISwapAdapter} from "../src/interfaces/ISwapAdapter.sol";
 import {IPoolManagerV4, PoolKey} from "../src/interfaces/IUniswapV4.sol";
 import {UniV4SwapAdapter} from "../src/adapters/UniV4SwapAdapter.sol";
+import {V4MiniQuoter} from "../src/periphery/V4MiniQuoter.sol";
 import {Poseidon2} from "../src/hash/Poseidon2.sol";
 import {SwapVerifier} from "../src/verifiers/generated/SwapVerifier.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
@@ -213,6 +214,30 @@ contract PoolSwapTest is SwapBase {
         s.changeHint += Poseidon2.P; // the same value mod p must not pass as a second encoding
         vm.expectRevert(Pool.NotInField.selector);
         pool.swap(s);
+    }
+
+    function test_quoterMatchesTheRealSwap() public {
+        V4MiniQuoter quoter = new V4MiniQuoter(manager);
+        Pool.SwapTx memory s = _swapTx();
+        PoolKey memory key = abi.decode(route, (PoolKey));
+        (uint256 quoted,) = quoter.quoteExactInputSingle(V4MiniQuoter.QuoteExactSingleParams(key, true, s.amountIn, ""));
+        uint256 out = pool.swap(s);
+        assertEq(quoted, out, "quote == executed output");
+        // The quote left no state behind: the same quote now reflects the moved price.
+        (uint256 after_,) = quoter.quoteExactInputSingle(V4MiniQuoter.QuoteExactSingleParams(key, true, s.amountIn, ""));
+        assertLt(after_, quoted);
+    }
+
+    function test_quoterRefusesHooksAndMissingPools() public {
+        V4MiniQuoter quoter = new V4MiniQuoter(manager);
+        PoolKey memory key = abi.decode(route, (PoolKey));
+        PoolKey memory hooked = PoolKey(key.currency0, key.currency1, key.fee, key.tickSpacing, address(0xdead));
+        vm.expectRevert(V4MiniQuoter.HooksNotAllowed.selector);
+        quoter.quoteExactInputSingle(V4MiniQuoter.QuoteExactSingleParams(hooked, true, 1e18, ""));
+        // A pool that doesn't exist: the PoolManager's own revert comes back, not a bogus quote.
+        PoolKey memory missing = PoolKey(key.currency0, key.currency1, 500, 10, address(0));
+        vm.expectRevert();
+        quoter.quoteExactInputSingle(V4MiniQuoter.QuoteExactSingleParams(missing, true, 1e18, ""));
     }
 
     function test_replayRejected() public {

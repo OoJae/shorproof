@@ -6,6 +6,7 @@ import {DeployPoolV2} from "../script/DeployPoolV2.s.sol";
 import {Pool} from "../src/Pool.sol";
 import {IPoolBound} from "../src/interfaces/IPoolEmergency.sol";
 import {UniV4SwapAdapter} from "../src/adapters/UniV4SwapAdapter.sol";
+import {V4MiniQuoter} from "../src/periphery/V4MiniQuoter.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 import {PoolKey} from "../src/interfaces/IUniswapV4.sol";
 
@@ -48,6 +49,11 @@ contract DeployPoolV2ScriptTest is Test {
         assertEq(address(pool.registry().verifier("SWAP_ADAPTER")), d.adapter);
         assertEq(UniV4SwapAdapter(d.adapter).pool(), address(pool));
         assertEq(address(UniV4SwapAdapter(d.adapter).manager()), d.manager);
+        // The quoter prices the AMZN/AMD pool (1:1, 0.3% fee, ~2 shares deep).
+        (uint256 q,) = V4MiniQuoter(d.quoter).quoteExactInputSingle(
+            V4MiniQuoter.QuoteExactSingleParams(script.poolKeys()[0], true, 0.01e18, "")
+        );
+        assertApproxEqRel(q, 0.00995e18, 0.01e18);
         for (uint256 i; i < stocks.length; ++i) {
             (bool listed, bool on, uint128 cap,) = pool.assets(stocks[i]);
             assertTrue(listed && on);

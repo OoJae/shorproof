@@ -8,6 +8,7 @@ import {Canaries} from "../src/emergency/Canaries.sol";
 import {IPoolEmergency} from "../src/interfaces/IPoolEmergency.sol";
 import {IPoolManagerV4, PoolKey} from "../src/interfaces/IUniswapV4.sol";
 import {UniV4SwapAdapter} from "../src/adapters/UniV4SwapAdapter.sol";
+import {V4MiniQuoter} from "../src/periphery/V4MiniQuoter.sol";
 import {JoinsplitVerifier} from "../src/verifiers/generated/JoinsplitVerifier.sol";
 import {SwapVerifier} from "../src/verifiers/generated/SwapVerifier.sol";
 
@@ -38,7 +39,8 @@ interface IV4LiquidityRouter {
 /// our own Uniswap v4 instance, because there is no official v4 deployment on testnet.
 ///
 ///   1. Uniswap v4 PoolManager and PoolModifyLiquidityTest from test/fixtures/v4 (v4-core v4.0.0,
-///      BUSL-1.1, testnet use only; rebuild with script/v4/build-v4-artifacts.sh).
+///      BUSL-1.1, testnet use only; rebuild with script/v4/build-v4-artifacts.sh), and our
+///      V4MiniQuoter (same call shape as Uniswap's V4Quoter) for wallets' minimum-output quotes.
 ///   2. Two hookless 0.3% stock/stock pools at a made-up price of 1:1, AMZN/AMD and PLTR/NFLX,
 ///      each with LIQUIDITY full-range liquidity (about 2 shares per side) from the deployer.
 ///   3. JoinsplitVerifier and SwapVerifier, then, by CREATE-address prediction:
@@ -71,6 +73,7 @@ contract DeployPoolV2 is Script {
     struct Deployed {
         address manager;
         address lpRouter;
+        address quoter;
         address joinsplitVerifier;
         address swapVerifier;
         address adapter;
@@ -107,6 +110,7 @@ contract DeployPoolV2 is Script {
         // 1. Our own Uniswap v4 on testnet.
         d.manager = _create(vm.getCode("test/fixtures/v4/PoolManager.json"), abi.encode(deployer));
         d.lpRouter = _create(vm.getCode("test/fixtures/v4/PoolModifyLiquidityTest.json"), abi.encode(d.manager));
+        d.quoter = address(new V4MiniQuoter(IPoolManagerV4(d.manager)));
 
         // 2. Stock/stock pools with deployer liquidity.
         for (uint256 i; i < 2; ++i) {
@@ -150,6 +154,7 @@ contract DeployPoolV2 is Script {
 
         console2.log("PoolManager (v4, ours):", d.manager);
         console2.log("PoolModifyLiquidityTest:", d.lpRouter);
+        console2.log("V4MiniQuoter:", d.quoter);
         console2.log("JoinsplitVerifier:", d.joinsplitVerifier);
         console2.log("SwapVerifier:", d.swapVerifier);
         console2.log("UniV4SwapAdapter:", d.adapter);

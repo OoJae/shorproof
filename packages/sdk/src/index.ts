@@ -11,3 +11,4 @@ export * from "./scanner";
 export * from "./account";
 export * from "./vault";
 export * from "./chainSync";
+export * from "./quote";

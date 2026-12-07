@@ -93,6 +93,9 @@ Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their 
 - **Adapter:** stored in the `VerifierRegistry` under `SWAP_ADAPTER`, so replacing it has the same 14-day timelock as a verifier. The v4 adapter accepts only hookless pools on its PoolManager and exact-input single-hop swaps, and reverts unless the whole input is used.
 - **Hatch v2:** claims for policy notes need the owner's key, not the agent's, so an agent can't claim its sub-account's notes to its own address.
 
+## Quotes
+A wallet sets `minAmountOut` from a quote taken right before proving: `quoteExactIn` then `minOutForSlippage` in `packages/sdk/src/quote.ts`. The quote comes from a contract with Uniswap V4Quoter's `quoteExactInputSingle`: on testnet our `V4MiniQuoter` (`contracts/src/periphery`, deployed by `DeployPoolV2`), on mainnet Uniswap's own V4Quoter. It runs the swap inside an `eth_call` and reverts with the result; a forge test checks that it matches the executed swap exactly. The RPC sees which pair and size you price, not who you are.
+
 ## Relayer (`POST /swap`)
 `services/relayer` 0.2.0 relays swaps as it relays joinsplits: it parses the body strictly, checks its rules, simulates the exact `Pool.swap` call (which runs the verifier) and broadcasts only what simulated.
 - **Fee:** paid in `tokenIn`, at least the relayer's minimum for that token (`/info`).
