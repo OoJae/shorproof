@@ -38,7 +38,7 @@ import {
 } from "@shorproof/sdk";
 import { type Address, erc20Abi, getAddress, isAddress, zeroAddress } from "viem";
 import { prover } from "../prover/client";
-import { DEPLOYMENT, NETWORK, publicClient, RELAYER_URL } from "./config";
+import { DEPLOYMENT, KEY_SCOPE, publicClient, RELAYER_URL } from "./config";
 import type { Connected } from "./evm";
 
 // ------------------------------------------------------------------ vault storage
@@ -66,7 +66,7 @@ export async function unlock(password: string): Promise<Account> {
   if (!v) throw new Error("no account on this device");
   const entropy = await openVault(v, password);
   try {
-    return accountFromEntropy(entropy, NETWORK);
+    return accountFromEntropy(entropy, KEY_SCOPE);
   } finally {
     entropy.fill(0);
   }
@@ -94,7 +94,7 @@ export class PrivateWallet {
   private syncing: Promise<SyncState> | null = null;
 
   constructor(readonly account: Account) {
-    this.address = encodeAddress(addressOf(account), NETWORK);
+    this.address = encodeAddress(addressOf(account), KEY_SCOPE);
     this.scanner = this.freshScanner();
   }
 
@@ -267,7 +267,7 @@ export class PrivateWallet {
       recipientEvm = getAddress(req.to);
       publicOut = req.amount;
     } else if (req.kind === "send") {
-      const them = decodeAddress(req.to, NETWORK);
+      const them = decodeAddress(req.to, KEY_SCOPE);
       toThem = { npk: them.npk, asset, value: req.amount, rho: randomField(), policyHash: 0n };
       theirKem = them.kemPublicKey;
     }

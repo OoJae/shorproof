@@ -13,6 +13,7 @@
  * rebuilt note must reproduce its on-chain commitment, so bad swap data is ignored, not trusted.
  */
 import { openNote, sealNote } from "./crypto/kem";
+import { FIELD_MODULUS } from "./crypto/poseidon2";
 import { bytesToHex, hexToBytes, type Hex } from "./joinsplit";
 import { MAX_VALUE, type Note, noteCommitment, nullifier } from "./notes";
 import { recoverChangeValue, swapOutputs } from "./swap";
@@ -93,18 +94,26 @@ export class NoteScanner {
   readonly usedTickets = new Set<bigint>();
   private readonly mine: OwnedNote[] = [];
   private readonly byNullifier = new Map<bigint, OwnedNote>();
+  /** Set between a swap's change leaf and its output leaf (a page may end in between). */
+  private pendingSwap: string | null = null;
 
   constructor(private readonly keys: ScanKeys) {}
 
-  /** Append leaves starting at `from`, which must equal the current tree size. */
+  /**
+   * Append leaves starting at `from`, which must equal the current tree size. Data the Pool
+   * could never have emitted throws BEFORE the leaf is inserted, so the scanner stays
+   * consistent and the caller can retry from `tree.size` against another source.
+   */
   ingest(from: number, leaves: readonly LeafInput[]): void {
     if (from !== this.tree.size) throw new Error(`leaf gap: have ${this.tree.size}, got page from ${from}`);
     for (const { cm, ct, swap } of leaves) {
+      const leg = this.swapLeg(swap);
       const position = this.tree.insert(cm);
       let note: Note | null = null;
-      if (swap) {
+      if (swap && leg !== null) {
         this.usedTickets.add(swap.ticket);
-        note = this.openSwapLeaf(swap, cm);
+        this.pendingSwap = leg === 0 ? swapKey(swap) : null;
+        note = this.openSwapLeaf(swap, cm, leg);
       } else if (ct && ct.length > 0) {
         note = tryOpen(this.keys.kemSecretKey, this.keys.npk, ct, cm);
       }
@@ -116,18 +125,38 @@ export class NoteScanner {
     }
   }
 
-  /** The change or output note of a swap that spent one of our notes, if `cm` is one of them. */
-  private openSwapLeaf(sw: SwapLeafInfo, cm: bigint): Note | null {
+  /**
+   * Which leaf of its swap this is: 0 = change (at firstLeafIndex), 1 = output. The Pool
+   * inserts both in one call, so a swap leaf either completes the pending swap with the same
+   * record or starts a new one. Throws on anything else, before any state changes.
+   */
+  private swapLeg(swap: SwapLeafInfo | undefined): 0 | 1 | null {
+    const at = this.tree.size;
+    if (!swap) {
+      if (this.pendingSwap !== null) throw new Error(`leaf ${at}: expected the output leaf of the swap before it`);
+      return null;
+    }
+    checkSwapInfo(swap, at);
+    if (this.pendingSwap === null) return 0;
+    if (swapKey(swap) !== this.pendingSwap) throw new Error(`leaf ${at}: swap record differs from its change leaf`);
+    return 1;
+  }
+
+  /** The change (leg 0) or output (leg 1) note of a swap that spent one of our notes. */
+  private openSwapLeaf(sw: SwapLeafInfo, cm: bigint, leg: 0 | 1): Note | null {
     const input = this.byNullifier.get(sw.nullifiers[0]) ?? this.byNullifier.get(sw.nullifiers[1]);
     if (!input) return null;
     const nf0 = sw.nullifiers[0];
-    // From the hint, not from our inputs: the other input may be a note we never saw.
-    const changeValue = recoverChangeValue(this.keys.nk, nf0, sw.changeHint);
-    const amountOut = sw.amountOut >= 0n && sw.amountOut <= MAX_VALUE ? sw.amountOut : 0n;
-    const { change, out } = swapOutputs(this.keys, nf0, input.note.policyHash, sw.assetIn, changeValue ?? 0n, sw.assetOut, amountOut);
-    if (changeValue !== null && noteCommitment(change) === cm) return change;
-    if (amountOut === sw.amountOut && noteCommitment(out) === cm) return out;
-    return null;
+    if (leg === 0) {
+      // From the hint, not from our inputs: the other input may be a note we never saw.
+      const changeValue = recoverChangeValue(this.keys.nk, nf0, sw.changeHint);
+      if (changeValue === null) return null;
+      const { change } = swapOutputs(this.keys, nf0, input.note.policyHash, sw.assetIn, changeValue, sw.assetOut, 0n);
+      return noteCommitment(change) === cm ? change : null;
+    }
+    if (sw.amountOut > MAX_VALUE) return null;
+    const { out } = swapOutputs(this.keys, nf0, input.note.policyHash, sw.assetIn, 0n, sw.assetOut, sw.amountOut);
+    return noteCommitment(out) === cm ? out : null;
   }
 
   owned(): readonly OwnedNote[] {
@@ -139,6 +168,31 @@ export class NoteScanner {
     return this.mine.filter((o) => o.note.value > 0n && !spent.has(o.nullifier));
   }
 }
+
+const ADDRESS_LIMIT = 1n << 160n;
+const UINT256_LIMIT = 1n << 256n;
+
+/** Throws unless `sw` is something Pool v2's Swapped event can carry (canonical fields, address-sized assets). */
+function checkSwapInfo(sw: SwapLeafInfo, at: number): void {
+  const field = (x: bigint) => x >= 0n && x < FIELD_MODULUS;
+  const u256 = (x: bigint) => x >= 0n && x < UINT256_LIMIT;
+  const ok =
+    field(sw.nullifiers[0]) &&
+    field(sw.nullifiers[1]) &&
+    field(sw.changeHint) &&
+    field(sw.ticket) &&
+    sw.assetIn >= 0n &&
+    sw.assetIn < ADDRESS_LIMIT &&
+    sw.assetOut >= 0n &&
+    sw.assetOut < ADDRESS_LIMIT &&
+    u256(sw.amountIn) &&
+    u256(sw.amountOut) &&
+    u256(sw.fee);
+  if (!ok) throw new Error(`leaf ${at}: swap data out of range (not from the Pool)`);
+}
+
+const swapKey = (sw: SwapLeafInfo): string =>
+  [sw.nullifiers[0], sw.nullifiers[1], sw.changeHint, sw.assetIn, sw.assetOut, sw.amountIn, sw.amountOut, sw.fee, sw.ticket].join(",");
 
 /** Sum of unspent values per asset (asset field element as 0x-address, lowercase). */
 export function balances(notes: readonly OwnedNote[]): Map<string, bigint> {
@@ -223,6 +277,15 @@ async function getJson<T>(url: string): Promise<T> {
 
 export const getIndexerInfo = (base: string) => getJson<IndexerInfo>(`${base.replace(/\/$/, "")}/info`);
 
+export interface IndexerSyncOptions {
+  /**
+   * The Pool's own answer for a root (e.g. `Pool.isKnownRoot` over any RPC). The indexer's
+   * `/info.root` is only the indexer's claim; pass this so a lying indexer is caught here and
+   * not when a proof reverts.
+   */
+  isKnownRoot?: (root: bigint) => Promise<boolean>;
+}
+
 /**
  * Pull everything new from an indexer into `scanner` and `spent`. Reads only up to the
  * counts in one `/info` snapshot, so leaves and nullifiers describe the same moment.
@@ -232,6 +295,7 @@ export async function syncFromIndexer(
   scanner: NoteScanner,
   spent: Set<bigint>,
   nullifiersFrom = 0,
+  opts: IndexerSyncOptions = {},
 ): Promise<{ info: IndexerInfo; nullifiersSeen: number }> {
   const root = base.replace(/\/$/, "");
   const info = await getIndexerInfo(root);
@@ -254,5 +318,6 @@ export async function syncFromIndexer(
   }
   if (scanner.tree.size !== info.leafCount) throw new Error("indexer returned fewer leaves than it advertised");
   if (scanner.tree.root() !== BigInt(info.root)) throw new Error("local root != indexer root");
+  if (opts.isKnownRoot && !(await opts.isKnownRoot(scanner.tree.root()))) throw new Error("the Pool doesn't know the indexer's root");
   return { info, nullifiersSeen: seen };
 }

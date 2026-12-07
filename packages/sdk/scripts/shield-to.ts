@@ -35,8 +35,8 @@ if (!addrArg || !amountArg) {
   process.exit(2);
 }
 const encoded = addrArg.startsWith("@") ? readFileSync(addrArg.slice(1), "utf8") : addrArg;
-const to = decodeAddress(encoded, "testnet");
 const dep = CURRENT_TESTNET_POOL;
+const to = decodeAddress(encoded, { network: "testnet", pool: dep.pool });
 const token = dep.assets.find((a) => a.symbol === symbol.toUpperCase());
 if (!token) throw new Error(`unknown asset ${symbol}; listed: ${dep.assets.map((a) => a.symbol).join(", ")}`);
 const amount = parseUnits(amountArg, token.decimals);

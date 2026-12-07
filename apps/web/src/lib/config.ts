@@ -1,4 +1,5 @@
 import { CURRENT_TESTNET_POOL, robinhoodTestnet } from "@shorproof/chain";
+import type { KeyScope } from "@shorproof/sdk";
 import { createPublicClient, http } from "viem";
 
 /**
@@ -8,6 +9,8 @@ import { createPublicClient, http } from "viem";
 export const DEPLOYMENT = CURRENT_TESTNET_POOL;
 export const CHAIN = robinhoodTestnet;
 export const NETWORK = "testnet" as const;
+/** The pool the wallet's keys and addresses belong to: switching DEPLOYMENT switches keys with it. */
+export const KEY_SCOPE: KeyScope = { network: NETWORK, pool: DEPLOYMENT.pool };
 
 if (DEPLOYMENT.chainId !== CHAIN.id) throw new Error("deployment and chain disagree");
 

@@ -16,7 +16,7 @@ Keys are per **(chain, pool)**. `chainId` is 8 bytes big-endian, `pool` the pool
 | X-Wing keypair | `kemKeyPairFromSeed(SHAKE256("shorproof/v2/xwing-seed" ‖ chainId ‖ pool ‖ entropy, 32 bytes))` |
 | Agent `i` (`sk_A`, X-Wing) | the same with tags `shorproof/v2/agent-spend-key` and `shorproof/v2/agent-xwing-seed`, and `i` as 4 bytes after `pool` |
 
-**Legacy (Pool v1, testnet only):** `shorproof/v1/spend-key` and `shorproof/v1/xwing-seed` over `chainId ‖ entropy`, with no pool. The SDK selects it when given a bare network name and refuses it on mainnet.
+**Legacy (Pool v1, testnet only):** `shorproof/v1/spend-key` and `shorproof/v1/xwing-seed` over `chainId ‖ entropy`, with no pool. The SDK selects it only for the scope `LEGACY_POOL_V1` (testnet, Pool v1's own address). Every scope names a pool, so a wallet pointed at a new pool gets that pool's keys automatically, and mainnet has no legacy scope. An `Account` carries its scope, and `encodeAddress` refuses to encode its keys for any other pool or network.
 
 - **Rule:** every key other than the four spend keys derives from the entropy with its own domain tag, never from `sk`. Keep it that way for future keys (such as the self-note viewing key) too: a hatch claim publishes `sk` (see [EMERGENCY.md](EMERGENCY.md)).
 - **Per chain and pool:** the chain id (46630 testnet, 4663 mainnet) and the pool address are in every derivation. One phrase gives unrelated keys and addresses in each pool on each network, so a hatch claim in one pool never exposes another.

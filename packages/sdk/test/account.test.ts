@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { mnemonicToAccount } from "viem/accounts";
 import {
+  LEGACY_POOL_V1,
   accountFromEntropy,
   accountFromPhrase,
   addressOf,
+  encodeAccountAddress,
+  isLegacyScope,
   agentAccountFromEntropy,
   type KeyScope,
   decodeAddress,
@@ -19,7 +22,7 @@ import { openNote, sealNote } from "../src/crypto/kem";
 import { bytesToHex } from "../src/joinsplit";
 import { DEFAULT_SCRYPT, isVault, openVault, sealVault, WrongPasswordError } from "../src/vault";
 
-const POOL_A: KeyScope = { network: "testnet", pool: "0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad" };
+const POOL_A: KeyScope = { network: "testnet", pool: "0x00000000000000000000000000000000000000a1" };
 const POOL_B: KeyScope = { network: "testnet", pool: "0x00000000000000000000000000000000000000b2" };
 
 // BIP-39 test vector (Trezor): entropy 0x00…00 (32 bytes) → "abandon ×23 art".
@@ -55,37 +58,53 @@ describe("recovery phrase", () => {
 describe("account derivation", () => {
   it("is deterministic and recoverable from the phrase alone", () => {
     const p = generateRecoveryPhrase();
-    const a = accountFromPhrase(p, "testnet");
-    const b = accountFromPhrase(p, "testnet");
+    const a = accountFromPhrase(p, POOL_A);
+    const b = accountFromPhrase(p, POOL_A);
     expect(a.spend).toEqual(b.spend);
     expect(a.kem.publicKey).toEqual(b.kem.publicKey);
     expect(a.spend.sk > 0n && a.spend.sk < FIELD_MODULUS).toBe(true);
   });
 
   it("pins the legacy Pool v1 derivation (changing it would orphan every v1 user's notes)", () => {
-    const t = accountFromEntropy(new Uint8Array(32), "testnet");
+    const t = accountFromEntropy(new Uint8Array(32), LEGACY_POOL_V1);
     expect(t.spend.sk.toString(16)).toMatchInlineSnapshot(`"18a3f3eee23e7dabb77c9c4697101f3aa6298be159fd79d64f8efd0ebaba6ece"`);
     expect(bytesToHex(t.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0xf7dba98918254cd202b9db3849fa001b"`);
   });
 
   it("pins the per-pool and agent derivations", () => {
     const t = accountFromEntropy(new Uint8Array(32), POOL_A);
-    expect(t.spend.sk.toString(16)).toMatchInlineSnapshot(`"2e3620efa252a46ec849c4065014e02edc0393554518f0f6771c37152594d785"`);
-    expect(bytesToHex(t.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0x8486cebce8099461b6bb2cb2c43a332f"`);
+    expect(t.spend.sk.toString(16)).toMatchInlineSnapshot(`"26804b79fb3554384b1ff3a0755d2b7ccf8802032566459fd562ed6677cd707c"`);
+    expect(bytesToHex(t.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0x3a935cb89c72bb22b5b5a932534649d9"`);
     const m = accountFromEntropy(new Uint8Array(32), { network: "mainnet", pool: POOL_A.pool });
-    expect(m.spend.sk.toString(16)).toMatchInlineSnapshot(`"27a03559acf9d77f914ea468c77bce17413431f7c8a591b75ac6fa7b79e7e1e7"`);
+    expect(m.spend.sk.toString(16)).toMatchInlineSnapshot(`"12765e85c820f1d0f574ed872a045b6212a555fa05fdf2d0a7bbff6538f29967"`);
     const ag = agentAccountFromEntropy(new Uint8Array(32), POOL_A, 0);
-    expect(ag.spend.sk.toString(16)).toMatchInlineSnapshot(`"188267a15b6bc8e4ef4d3f09ca92cd149334559947dfa97683c50a3657a4eebb"`);
-    expect(bytesToHex(ag.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0x163a83404158890a68b5020aaaa347a3"`);
+    expect(ag.spend.sk.toString(16)).toMatchInlineSnapshot(`"1fc9f1aef6670bf58639f04eb210bcc75e215128a0ead9cc45b0cc1476b974f0"`);
+    expect(bytesToHex(ag.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0x74d18488166df6bba44dc2c506559728"`);
   });
 
-  it("refuses the legacy scope on mainnet, bad pool addresses and bad agent indices", () => {
+  it("only Pool v1's own address selects the legacy keys", () => {
     const e = new Uint8Array(32);
-    expect(() => accountFromEntropy(e, "mainnet")).toThrow(/per pool/);
+    const v1 = accountFromEntropy(e, LEGACY_POOL_V1);
+    expect(accountFromEntropy(e, { network: "testnet", pool: LEGACY_POOL_V1.pool.toLowerCase() as `0x${string}` }).spend).toEqual(v1.spend);
+    expect(isLegacyScope(LEGACY_POOL_V1)).toBe(true);
+    // The same address on mainnet is just another per-pool scope.
+    const m = { network: "mainnet", pool: LEGACY_POOL_V1.pool } as const;
+    expect(isLegacyScope(m)).toBe(false);
+    expect(accountFromEntropy(e, m).spend.sk).not.toBe(v1.spend.sk);
+    expect(accountFromEntropy(e, POOL_A).spend.sk).not.toBe(v1.spend.sk);
+    expect(() => agentAccountFromEntropy(e, LEGACY_POOL_V1, 0)).toThrow(/no agent/);
+  });
+
+  it("refuses bare network names, bad pool addresses and bad agent indices", () => {
+    const e = new Uint8Array(32);
+    for (const bare of ["testnet", "mainnet"]) {
+      expect(() => accountFromEntropy(e, bare as unknown as KeyScope)).toThrow(/per pool/);
+      expect(() => decodeAddress("tshor1qqqq", bare as unknown as KeyScope)).toThrow(/per pool/);
+    }
     expect(() => accountFromEntropy(e, { network: "testnet", pool: `0x${"00".repeat(20)}` })).toThrow(/zero address/);
     expect(() => accountFromEntropy(e, { network: "testnet", pool: "0x1234" as `0x${string}` })).toThrow(/20-byte/);
     for (const i of [-1, 1.5, 2 ** 32]) expect(() => agentAccountFromEntropy(e, POOL_A, i)).toThrow(/u32/);
-    expect(() => agentAccountFromEntropy(e, "testnet" as unknown as KeyScope, 0)).toThrow(/need a pool/);
+    expect(() => agentAccountFromEntropy(e, "testnet" as unknown as KeyScope, 0)).toThrow(/per pool/);
   });
 
   it("treats the pool address case-insensitively", () => {
@@ -97,7 +116,7 @@ describe("account derivation", () => {
   it("gives unrelated keys in every scope (a hatch claim in one pool never exposes another)", () => {
     const entropy = crypto.getRandomValues(new Uint8Array(32));
     const scopes = [
-      accountFromEntropy(entropy, "testnet"),
+      accountFromEntropy(entropy, LEGACY_POOL_V1),
       accountFromEntropy(entropy, POOL_A),
       accountFromEntropy(entropy, POOL_B),
       accountFromEntropy(entropy, { network: "mainnet", pool: POOL_A.pool }),
@@ -114,7 +133,7 @@ describe("account derivation", () => {
 
   it("gives keys unrelated to an Ethereum wallet made from the same words", () => {
     const eth = mnemonicToAccount(ZERO_PHRASE);
-    const a = accountFromPhrase(ZERO_PHRASE, "testnet");
+    const a = accountFromPhrase(ZERO_PHRASE, LEGACY_POOL_V1);
     const ethKey = BigInt(bytesToHex(eth.getHdKey().privateKey!));
     const bip39Seed = BigInt(bytesToHex(mnemonicToSeedSync(ZERO_PHRASE).subarray(0, 32)));
     for (const k of [a.spend.sk, a.spend.nk, a.spend.auth]) {
@@ -124,7 +143,7 @@ describe("account derivation", () => {
   });
 
   it("X-Wing keys from the phrase open notes sealed to the address", () => {
-    const a = accountFromPhrase(generateRecoveryPhrase(), "testnet");
+    const a = accountFromPhrase(generateRecoveryPhrase(), POOL_A);
     const cm = new Uint8Array(32).fill(7);
     const ct = sealNote(addressOf(a).kemPublicKey, new Uint8Array([1, 2, 3]), cm);
     expect(openNote(a.kem.secretKey, ct, cm)).toEqual(new Uint8Array([1, 2, 3]));
@@ -132,16 +151,28 @@ describe("account derivation", () => {
 });
 
 describe("Shorproof address", () => {
-  const a = accountFromPhrase(generateRecoveryPhrase(), "testnet");
+  const phrase = generateRecoveryPhrase();
+  const a = accountFromPhrase(phrase, LEGACY_POOL_V1);
   const addr = addressOf(a);
 
   it("round-trips with the network prefix", () => {
-    const s = encodeAddress(addr, "testnet");
+    const s = encodeAddress(addr, LEGACY_POOL_V1);
     expect(s.startsWith("tshor1")).toBe(true);
-    const back = decodeAddress(s, "testnet");
+    expect(encodeAccountAddress(a)).toBe(s);
+    const back = decodeAddress(s, LEGACY_POOL_V1);
     expect(back.npk).toBe(addr.npk);
     expect(back.kemPublicKey).toEqual(addr.kemPublicKey);
-    expect(encodeAddress(addr, { network: "mainnet", pool: POOL_A.pool }).startsWith("shor1")).toBe(true);
+    expect(back.pool).toBe(LEGACY_POOL_V1.pool);
+    const main = accountFromPhrase(phrase, { network: "mainnet", pool: POOL_A.pool });
+    expect(encodeAccountAddress(main).startsWith("shor1")).toBe(true);
+  });
+
+  it("an account's address can't be encoded for another pool", () => {
+    const pa = accountFromPhrase(phrase, POOL_A);
+    expect(() => encodeAddress(addressOf(pa), POOL_B)).toThrow(/different pool/);
+    expect(() => encodeAddress(addressOf(a), POOL_A)).toThrow(/different pool/);
+    expect(() => encodeAddress(addressOf(pa), { network: "mainnet", pool: POOL_A.pool })).toThrow(/different pool/); // same address, other network
+    expect(decodeAddress(encodeAccountAddress(pa), POOL_A).npk).toBe(pa.spend.npk);
   });
 
   it("a pool address names its pool and is refused by any other pool or by Pool v1", () => {
@@ -153,24 +184,25 @@ describe("Shorproof address", () => {
     expect(back.pool).toBe(POOL_A.pool.toLowerCase());
     expect(decodeAddress(s, { network: "testnet", pool: POOL_A.pool.toLowerCase() as `0x${string}` }).npk).toBe(pa.npk);
     expect(() => decodeAddress(s, POOL_B)).toThrow(/different pool/);
-    expect(() => decodeAddress(s, "testnet")).toThrow(/newer pool/);
-    expect(() => decodeAddress(encodeAddress(addr, "testnet"), POOL_A)).toThrow(/Pool v1/);
-    expect(() => encodeAddress(pa, "mainnet")).toThrow(/per pool/);
+    expect(() => decodeAddress(s, LEGACY_POOL_V1)).toThrow(/newer pool/);
+    expect(() => decodeAddress(encodeAddress(addr, LEGACY_POOL_V1), POOL_A)).toThrow(/Pool v1/);
+    // A v1 address decoded for mainnet: refused (mainnet has no legacy pool).
+    expect(() => decodeAddress(encodeAddress(addr, LEGACY_POOL_V1).replace(/^tshor/, "shor"), { network: "mainnet", pool: LEGACY_POOL_V1.pool })).toThrow();
   });
 
   it("survives pasting with line breaks and capitals", () => {
-    const s = encodeAddress(addr, "testnet");
+    const s = encodeAddress(addr, LEGACY_POOL_V1);
     const mangled = s.toUpperCase().replace(/(.{60})/g, "$1\n");
-    expect(decodeAddress(mangled, "testnet").npk).toBe(addr.npk);
+    expect(decodeAddress(mangled, LEGACY_POOL_V1).npk).toBe(addr.npk);
   });
 
   it("rejects the wrong network, truncation and single-character typos", () => {
-    const s = encodeAddress(addr, "testnet");
+    const s = encodeAddress(addr, LEGACY_POOL_V1);
     expect(() => decodeAddress(s, { network: "mainnet", pool: POOL_A.pool })).toThrow(/testnet address/);
-    expect(() => decodeAddress(s.slice(0, -10), "testnet")).toThrow();
+    expect(() => decodeAddress(s.slice(0, -10), LEGACY_POOL_V1)).toThrow();
     const i = 500;
     const typo = s.slice(0, i) + (s[i] === "q" ? "p" : "q") + s.slice(i + 1);
-    expect(() => decodeAddress(typo, "testnet")).toThrow(/checksum/);
+    expect(() => decodeAddress(typo, LEGACY_POOL_V1)).toThrow(/checksum/);
   });
 });
 

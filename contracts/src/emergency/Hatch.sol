@@ -31,11 +31,11 @@ import {IERC20Minimal} from "../interfaces/IERC20Minimal.sol";
 ///         get a fresh "unspent" nullifier P2(T_NF, nk', cm, pos), and re-claim notes already spent
 ///         (and claim one note many times). Deriving nk = P2(T_NK, sk) and auth = P2(T_AUTH, sk) from
 ///         the same sk is the binding the joinsplit circuit itself relies on. Revealing sk is NOT
-///         free: nk links every note this key ever spent in this pool, and sk is spending authority
-///         over the same key's notes in every other Shorproof pool on this chain (and lets anyone
-///         commit for them in another pool's hatch). Keep the X-Wing seed and any viewing key
-///         independent of sk. Pre-mainnet: bind a pool-specific claim key into npk in the circuit.
-///         See docs/EMERGENCY.md, "What a hatch claim reveals".
+///         free: nk links every note this key ever spent in this pool. Wallets derive sk per
+///         (chain, pool) (packages/sdk/src/account.ts), so a claim here exposes no key used in any
+///         other pool.
+///         Pool v1 on testnet predates that and uses one key per chain. Keep the X-Wing seed and any
+///         viewing key independent of sk. See docs/EMERGENCY.md, "What a hatch claim reveals".
 /// @dev    UNAUDITED. Testnet only. Time-based windows (Arbitrum's ~24h forced-inclusion delay is far
 ///         below 30 days). Guarantees: no payout before the reveal window closes; per asset, total
 ///         payouts never exceed the snapshotted pool balance; each nf is paid at most once.

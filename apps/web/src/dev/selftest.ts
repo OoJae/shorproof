@@ -14,10 +14,10 @@ import {
   randomField,
 } from "@shorproof/sdk";
 import { prover } from "../prover/client";
-import { DEPLOYMENT } from "../lib/config";
+import { DEPLOYMENT, KEY_SCOPE } from "../lib/config";
 
 export async function selftest() {
-  const acct = accountFromEntropy(crypto.getRandomValues(new Uint8Array(32)), "testnet");
+  const acct = accountFromEntropy(crypto.getRandomValues(new Uint8Array(32)), KEY_SCOPE);
   const asset = BigInt("0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E");
   const note = (value: bigint): Note => ({ npk: acct.spend.npk, asset, value, rho: randomField(), policyHash: 0n });
   const a = note(5n * 10n ** 18n);

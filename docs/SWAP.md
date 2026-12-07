@@ -119,7 +119,9 @@ Including the pool address means a hatch claim in one pool reveals nothing that 
 3. **Deploy** with `--broadcast`, write `deployments/testnet-pool-v2.json` (pool, deploy block, quoter, routes), and add the pool to the public relayer with `RELAYER_EXTRA_POOLS`.
 4. **After 2 days**, within 7: `forge script script/DeployPoolV2.s.sol --sig "applyRoutes(address)" <pool> --broadcast`.
 5. **Prove it live:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/sdk e2e:swap`.
-6. **Then switch the web wallet** to v2 (per-pool keys, v2 addresses, swaps). Not before: the wallet build carries the v2 joinsplit circuit, which v1's verifier rejects.
+6. **Then switch the web wallet** to v2 (per-pool keys, v2 addresses, swaps). Not before: the wallet build carries the v2 joinsplit circuit, which v1's verifier rejects. Its keys follow `KEY_SCOPE` (apps/web/src/lib/config.ts), which is built from the deployment's pool, so pointing `CURRENT_TESTNET_POOL` at v2 switches keys and addresses with it.
+
+The test pools are deliberately shallow: about 2 shares of each stock per side, full range. Anyone can move their price for almost nothing, so every swap must take `minAmountOut` from a fresh quote (`quoteExactIn`, then `minOutForSlippage`). Policy caps bound what an agent can lose. Mainnet routes must point at deep pools.
 
 ## Migration from v1
 v1 notes are withdrawn from v1 (through the relayer, to a fresh address) and deposited into v2. The deposit is public, so the amounts can be matched. Splitting into round amounts and waiting helps. On testnet it doesn't matter. Before mainnet, the only pool should be the one launched.

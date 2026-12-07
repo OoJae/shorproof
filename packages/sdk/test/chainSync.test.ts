@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { PublicClient } from "viem";
-import { accountFromEntropy, addressOf } from "../src/account";
+import { LEGACY_POOL_V1, accountFromEntropy, addressOf } from "../src/account";
 import { RpcBehindError, syncFromChain } from "../src/chainSync";
 import { type Note, noteCommitment, nullifier, randomField } from "../src/notes";
 import { NoteScanner, sealOpening, swapFromWire, swapToWire, type SwapLeafInfo } from "../src/scanner";
 import { swapChangeHint, swapOutputs } from "../src/swap";
+import { FIELD_MODULUS } from "../src/crypto/poseidon2";
 import { bytesToHex } from "../src/joinsplit";
 import { MerkleTree } from "../src/tree";
 
 const POOL = "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c" as const;
-const me = accountFromEntropy(new Uint8Array(32).fill(1), "testnet");
-const other = accountFromEntropy(new Uint8Array(32).fill(2), "testnet");
+const me = accountFromEntropy(new Uint8Array(32).fill(1), LEGACY_POOL_V1);
+const other = accountFromEntropy(new Uint8Array(32).fill(2), LEGACY_POOL_V1);
 const asset = 0xc9f9c86933092bbbfff3ccb4b105a4a94bf3bd4en;
 
 type Log = { eventName: "Shielded" | "Transacted" | "Swapped"; blockNumber: bigint; logIndex: number; args: Record<string, unknown> };
@@ -189,19 +190,80 @@ describe("syncFromChain with swaps (Pool v2)", () => {
     expect([...s.usedTickets]).toEqual([111n, 222n, 333n]);
   });
 
-  it("ignores swap data that doesn't reproduce the on-chain commitments", () => {
+  /** A scanner that has ingested the two shields of swapHistory(), plus block 12's real swap record. */
+  function beforeFirstSwap() {
     const h = swapHistory();
     const s = scanner();
     const shield = h.logs[0]!.args;
     s.ingest(0, [{ cm: shield.commitment as bigint, ct: Uint8Array.from(Buffer.from((shield.encryptedNote as string).slice(2), "hex")) }]);
     s.ingest(1, [{ cm: h.logs[1]!.args.commitment as bigint }]);
-    const r = h.logs[2]!.args.swap as { changeCommitment: bigint; outCommitment: bigint; changeHint: bigint };
-    const forged: SwapLeafInfo = { nullifiers: [h.nf0, h.nf1], changeHint: r.changeHint + 1n, assetIn: asset, assetOut, amountIn: 4n, amountOut: 4n, fee: 1n, ticket: 1n };
+    const r = h.logs[2]!.args.swap as { changeCommitment: bigint; outCommitment: bigint; changeHint: bigint; ticket: bigint };
+    const real: SwapLeafInfo = { nullifiers: [h.nf0, h.nf1], changeHint: r.changeHint, assetIn: asset, assetOut, amountIn: 4n, amountOut: 3n, fee: 1n, ticket: r.ticket };
+    return { h, s, r, real };
+  }
+
+  it("ignores swap data that doesn't reproduce the on-chain commitments", () => {
+    for (const forge of [
+      (x: SwapLeafInfo): SwapLeafInfo => ({ ...x, changeHint: x.changeHint + 1n, amountOut: 4n }),
+      (x: SwapLeafInfo): SwapLeafInfo => ({ ...x, changeHint: x.changeHint + 1n, amountOut: 2n ** 200n }),
+    ]) {
+      const { s, r, real } = beforeFirstSwap();
+      const forged = forge(real);
+      s.ingest(2, [
+        { cm: r.changeCommitment, swap: forged },
+        { cm: r.outCommitment, swap: forged },
+      ]);
+      expect(s.owned().map((o) => o.position)).toEqual([0]);
+    }
+  });
+
+  it("refuses out-of-range swap data before touching the tree, so a retry still finds the note", () => {
+    const { s, r, real } = beforeFirstSwap();
+    for (const bad of [
+      { ...real, nullifiers: [real.nullifiers[0] + FIELD_MODULUS, real.nullifiers[1]] as const },
+      { ...real, changeHint: real.changeHint + FIELD_MODULUS },
+      { ...real, assetOut: 1n << 160n },
+      { ...real, amountOut: -1n },
+    ]) {
+      expect(() => s.ingest(2, [{ cm: r.changeCommitment, swap: bad }])).toThrow(/out of range/);
+      expect(s.tree.size).toBe(2);
+    }
     s.ingest(2, [
-      { cm: r.changeCommitment, swap: forged },
-      { cm: r.outCommitment, swap: { ...forged, amountOut: 2n ** 200n } },
+      { cm: r.changeCommitment, swap: real },
+      { cm: r.outCommitment, swap: real },
     ]);
+    expect(s.owned().map((o) => [o.position, o.note.value])).toEqual([
+      [0, 7n],
+      [2, 1002n],
+      [3, 3n],
+    ]);
+  });
+
+  it("only accepts the change note at the first leaf and the output at the second", () => {
+    const { s, r, real } = beforeFirstSwap();
+    s.ingest(2, [
+      { cm: r.outCommitment, swap: real },
+      { cm: r.changeCommitment, swap: real },
+    ]);
+    // Reordered: neither note sits where the Pool put it, so neither is accepted.
     expect(s.owned().map((o) => o.position)).toEqual([0]);
+  });
+
+  it("refuses a swap whose two leaves disagree, or that is cut short by another leaf", () => {
+    const a = beforeFirstSwap();
+    expect(() =>
+      a.s.ingest(2, [
+        { cm: a.r.changeCommitment, swap: a.real },
+        { cm: a.r.outCommitment, swap: { ...a.real, amountOut: 4n } },
+      ]),
+    ).toThrow(/differs from its change leaf/);
+    expect(a.s.tree.size).toBe(3);
+
+    const b = beforeFirstSwap();
+    b.s.ingest(2, [{ cm: b.r.changeCommitment, swap: b.real }]); // page ends mid-swap: fine
+    expect(() => b.s.ingest(3, [{ cm: 5n, ct: new Uint8Array() }])).toThrow(/expected the output leaf/);
+    b.s.ingest(3, [{ cm: b.r.outCommitment, swap: b.real }]);
+    expect(b.s.owned().map((o) => o.position)).toEqual([0, 2, 3]);
   });
 
   it("swap data round-trips through the indexer wire format", () => {
