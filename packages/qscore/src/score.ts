@@ -111,7 +111,7 @@ export async function scoreAddress(input: string, clients: ScoreClients = defaul
   ]);
   const kind = accountKind(code);
   const nonces = [rhNonce, ethNonce, ...otherNonces];
-  const status = exposureStatus(kind, nonces);
+  const status = exposureStatus(kind, nonces, address);
 
   // --- balances on Robinhood Chain: ETH, base assets, all verified stock tokens ---
   const baseList = Object.entries(BASE_ASSETS);

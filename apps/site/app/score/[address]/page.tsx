@@ -30,6 +30,7 @@ const stampText = {
   exposed: "Key exposed",
   "not-observed": "Key not observed",
   contract: "Contract account",
+  keyless: "Keyless address",
 } as const;
 
 export default async function ScorePage({ params }: Props) {

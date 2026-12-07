@@ -12,6 +12,7 @@ const look = {
   exposed: { accent: C.copper, label: "Not Shorproof." },
   "not-observed": { accent: C.bone, label: "Not Shorproof, yet." },
   contract: { accent: C.ash, label: "As strong as its signers." },
+  keyless: { accent: C.ash, label: "No one holds this key." },
 } as const;
 
 export default async function Image({ params }: { params: Promise<{ address: string }> }) {
@@ -30,7 +31,11 @@ export default async function Image({ params }: { params: Promise<{ address: str
           : "Public key already exposed on-chain."
         : r.status === "contract"
           ? `${formatUsd(r.totalUsd)} held by a contract.`
-          : "Key not seen on-chain, and not protected.";
+          : r.status === "keyless"
+            ? r.totalUsd > 0
+              ? `${formatUsd(r.totalUsd)} at an address no one controls.`
+              : "A burn or system address."
+            : "Key not seen on-chain, and not protected.";
   const wmH = 18;
 
   return new ImageResponse(

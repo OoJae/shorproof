@@ -18,6 +18,8 @@ export function shareText(r: Pick<QScoreResult, "status" | "totalUsd">, handle =
       return `My wallet's key hasn't hit the chain yet… but it's still not Shorproof.\n\nCheck yours via @${handle}`;
     case "contract":
       return `My smart wallet is only as Shorproof as its signers.\n\nCheck yours via @${handle}`;
+    case "keyless":
+      return `That's a burn or system address: no one holds its key.\n\nCheck a real wallet via @${handle}`;
   }
 }
 
