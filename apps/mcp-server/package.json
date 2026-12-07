@@ -1,0 +1,31 @@
+{
+  "name": "@shorproof/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that lets an AI agent trade privately in a Shorproof pool: quotes, private swaps and balances, proved locally, sent through a relayer. Testnet only.",
+  "bin": {
+    "shorproof-mcp": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "tsx src/cli.ts serve",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e:fork": "tsx scripts/e2e-fork.ts"
+  },
+  "dependencies": {
+    "@aztec/bb.js": "5.3.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@noir-lang/noir_js": "1.0.0",
+    "@shorproof/chain": "workspace:*",
+    "@shorproof/sdk": "workspace:*",
+    "viem": "2.58.10",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

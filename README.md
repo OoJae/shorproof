@@ -15,17 +15,18 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 ## What works today
 | Piece | Path | Status |
 |---|---|---|
-| Q-Score: quantum exposure check for any wallet | `apps/site`, `packages/qscore` | ✅ live locally, reads Robinhood Chain mainnet |
+| Q-Score: quantum exposure check for any wallet | `apps/site`, `packages/qscore` | ✅ live at [shorproof.dev](https://shorproof.dev) (`/score/<address>`), reads Robinhood Chain mainnet; lookups are not logged |
 | Stock-token registry (205 tokens, verified on-chain via beacon) | `packages/chain` | ✅ `pnpm sync:stocks` |
-| Joinsplit circuit (2-in/2-out, depth 32, partial notes) | `circuits/` | ✅ 10 tests; 14,220 gates; ~1 s to prove |
+| Circuits: joinsplit (2-in/2-out, depth 32, partial notes, agent revocation) and swap (in-note agent policy, daily tickets) | `circuits/` | ✅ 35 tests; joinsplit 14,446 gates, swap 16,046; ~0.5 s to prove in Node or the browser |
 | **Shielded Pool v1**: shield, private transfer/unshield, plus the emergency layer (guardian pause, rate limits with an exit floor, verifier timelock, Shor Bounty canaries, hatch) | `contracts/src/` | ✅ **live on testnet**, independently reviewed (not audited): real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md), [docs/EMERGENCY.md](docs/EMERGENCY.md)) |
 | Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
-| SDK: recovery phrase and keys, `tshor1…` addresses, encrypted vault, notes, tree, witness builder, X-Wing note sealing, note scanner, chain sync | `packages/sdk` | ✅ 36 tests |
+| SDK: recovery phrase and per-pool keys, `tshor1…` addresses, encrypted vault, notes, tree, witness builders, X-Wing note sealing, note scanner, chain sync, swaps and quotes, agent credentials | `packages/sdk` | ✅ 59 tests |
 | Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet, public at https://relay.shorproof.dev |
 | Site and brand kit: 3D scroll story, Q-Score, claims, testnet log, `/brand` with downloadable assets | `apps/site`, [marketing/BRAND.md](marketing/BRAND.md) | ✅ **live at [shorproof.dev](https://shorproof.dev)** ([docs/DEPLOY.md](docs/DEPLOY.md)) |
 | Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: synced Pool v0, wallet scan matches on-chain root |
 | **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, live at https://app.shorproof.dev; strict CSP, no third-party requests except the RPC and relayer ([docs/WEB.md](docs/WEB.md)) |
-| Swap, MCP server | — | 🔜 Phase 2 |
+| **Private swaps + agent policies (Pool v2)**: swap circuit with in-note agent policies and daily tickets, Uniswap v4 adapter, partial notes | `circuits/swap`, `contracts/src/` | ✅ deployed on testnet; routes live 2026-12-09 after the 2-day timelock ([docs/SWAP.md](docs/SWAP.md)) |
+| **MCP server**: an AI client trades privately (quote, swap, balance, policy); proofs made locally; agent keys limited by an on-chain policy; no send/withdraw tools | `apps/mcp-server` | ✅ end-to-end on an anvil fork of testnet ([docs/MCP.md](docs/MCP.md)) |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).
 

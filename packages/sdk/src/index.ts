@@ -12,3 +12,4 @@ export * from "./account";
 export * from "./vault";
 export * from "./chainSync";
 export * from "./quote";
+export * from "./agent";

@@ -89,11 +89,11 @@ Keys are per **(chain, pool)**. `chainId` is 8 bytes big-endian, `pool` the pool
   - Users commit `keccak(sk, nf, recipient, salt)` for every note during a 30-day window, then reveal `sk` and the note opening. Reveals are checked with pure Poseidon2, and payouts are pro-rata.
   - A claim publishes `sk` (see "What a hatch claim reveals" in EMERGENCY.md), which is why keys are bound to the chain id and the pool.
 
-## AI agents 🔜
+## AI agents ✅ (testnet)
 - **Policy:** `policy_hash` sits inside the note and is proven privately. A policy covers allowlists, a per-swap cap, `max_fee` and an expiry.
 - **Rate limits:** epoch tickets `H(agent_nk, epoch, k)` with `k < K`.
 - **What agents can do:** swap only into notes with the same owner and policy. They can never unshield or transfer.
-- **MCP server:** stdio, keys in the OS keychain. Tools: `get_quote`, `private_swap`, `get_private_balance`, `get_policy`.
+- **MCP server** (`apps/mcp-server`, [MCP.md](MCP.md)): stdio, keys in the OS keychain, proofs made locally. Tools: `get_quote`, `private_swap`, `get_private_balance`, `get_policy`; no send or withdraw. Sales above a set size need a human "yes" through MCP elicitation.
 
 ## Q-Score ✅
 - **Per address:** nonces on four chains, holdings across 205 verified stock tokens plus ETH, WETH and USDG, and Chainlink prices.

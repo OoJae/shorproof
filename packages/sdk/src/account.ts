@@ -145,17 +145,31 @@ function scopeBytes(scope: KeyScope): Uint8Array {
 const sameScope = (a: KeyScope, b: KeyScope): boolean =>
   a.network === b.network && a.pool.toLowerCase() === b.pool.toLowerCase();
 
-function deriveAccount(spendTag: Uint8Array, kemTag: Uint8Array, prefix: Uint8Array, entropy: Uint8Array, scope: KeyScope): Account {
+/**
+ * The two secrets an account is built from. An agent gets exactly these for its own index (never
+ * the phrase): enough to spend and find its policy notes, nothing else.
+ */
+export interface KeyMaterial {
+  sk: bigint;
+  kemSeed: Uint8Array;
+}
+
+function deriveMaterial(spendTag: Uint8Array, kemTag: Uint8Array, prefix: Uint8Array, entropy: Uint8Array): KeyMaterial {
   if (entropy.length !== ENTROPY_BYTES) throw new Error(`entropy must be ${ENTROPY_BYTES} bytes`);
   // 512 bits reduced mod p: the bias is below 2^-250.
   const sk = BigInt(bytesToHex(shake256(concatBytes(spendTag, prefix, entropy), { dkLen: 64 }))) % FIELD_MODULUS;
   if (sk === 0n) throw new Error("degenerate spend key"); // probability ~2^-254
-  return {
-    spend: deriveKeys(sk),
-    kem: kemKeyPairFromSeed(shake256(concatBytes(kemTag, prefix, entropy), { dkLen: 32 })),
-    scope: checkScope(scope),
-  };
+  return { sk, kemSeed: shake256(concatBytes(kemTag, prefix, entropy), { dkLen: 32 }) };
 }
+
+/** Rebuild an account from its key material (e.g. an agent's credential). */
+export function accountFromKeyMaterial(m: KeyMaterial, scope: KeyScope): Account {
+  if (typeof m.sk !== "bigint" || m.sk <= 0n || m.sk >= FIELD_MODULUS) throw new Error("spend key out of field");
+  return { spend: deriveKeys(m.sk), kem: kemKeyPairFromSeed(m.kemSeed), scope: checkScope(scope) };
+}
+
+const deriveAccount = (spendTag: Uint8Array, kemTag: Uint8Array, prefix: Uint8Array, entropy: Uint8Array, scope: KeyScope): Account =>
+  accountFromKeyMaterial(deriveMaterial(spendTag, kemTag, prefix, entropy), scope);
 
 /**
  * The account for one pool on one network. The same entropy gives unrelated keys in every
@@ -173,13 +187,17 @@ export function accountFromEntropy(entropy: Uint8Array, scope: KeyScope): Accoun
  * derives them from the phrase (to fund, watch and revoke the agent) and hands only these to the
  * agent. Unrelated to the owner's own keys and to every other agent index.
  */
-export function agentAccountFromEntropy(entropy: Uint8Array, scope: KeyScope, index: number): Account {
+export const agentAccountFromEntropy = (entropy: Uint8Array, scope: KeyScope, index: number): Account =>
+  accountFromKeyMaterial(agentKeyMaterial(entropy, scope, index), scope);
+
+/** Agent `index`'s key material: what the owner hands to the agent (see agent.ts). */
+export function agentKeyMaterial(entropy: Uint8Array, scope: KeyScope, index: number): KeyMaterial {
   checkScope(scope);
   if (isLegacyScope(scope)) throw new Error("Pool v1 has no agent accounts");
   if (!Number.isInteger(index) || index < 0 || index > MAX_AGENT_INDEX) throw new Error("agent index must be a u32");
   const i = new Uint8Array(4);
   new DataView(i.buffer).setUint32(0, index);
-  return deriveAccount(TAG_AGENT_SPEND, TAG_AGENT_KEM, concatBytes(scopeBytes(scope), i), entropy, scope);
+  return deriveMaterial(TAG_AGENT_SPEND, TAG_AGENT_KEM, concatBytes(scopeBytes(scope), i), entropy);
 }
 
 export const accountFromPhrase = (phrase: string, scope: KeyScope): Account =>

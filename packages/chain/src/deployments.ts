@@ -1,4 +1,4 @@
-import type { Address } from "viem";
+import type { Address, Hex } from "viem";
 
 /**
  * Shorproof deployments that apps talk to. Testnet only: nothing is on mainnet.
@@ -11,6 +11,8 @@ export interface PoolDeployment {
   deployBlock: bigint;
   /** Assets listed in the pool. Amounts are raw units; decimals are 18 for every Stock token. */
   assets: { symbol: string; name: string; address: Address; decimals: number }[];
+  /** Pool v2+: private swaps. Route bytes are abi.encode(PoolKey) for the v4 adapter. */
+  swap?: { quoter: Address; routes: Hex[] };
 }
 
 /** The faucet's test Stock tokens (Robinhood Chain testnet). uiMultiplier is 1.0 for all of them today. */
@@ -54,6 +56,15 @@ export const POOL_V2_TESTNET: PoolDeployment = {
   pool: "0xa6b1874d36aA7C0EED8D70191f3686839336aCEA",
   deployBlock: 162_175_850n,
   assets: TESTNET_STOCKS,
+  swap: {
+    quoter: "0x00ddD022f8D01A28359F932b65e3d7c1Cd540372",
+    routes: [
+      // AMD/AMZN, 0.3%, tick spacing 60, no hooks
+      "0x0000000000000000000000005884ad2f920c162cfbbacc88c9c51aa75ec09e0200000000000000000000000071178bac73cbeb415514eb542a8995b82669778d0000000000000000000000000000000000000000000000000000000000000bb8000000000000000000000000000000000000000000000000000000000000003c0000000000000000000000000000000000000000000000000000000000000000",
+      // NFLX/PLTR, 0.3%, tick spacing 60, no hooks
+      "0x0000000000000000000000001fbe1a0e43594b3455993b5de5fd0a7a266298d00000000000000000000000003b8262a63d25f0477c4dde23f83cfe22cb768c930000000000000000000000000000000000000000000000000000000000000bb8000000000000000000000000000000000000000000000000000000000000003c0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+  },
 };
 
 /**

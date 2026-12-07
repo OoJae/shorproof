@@ -1,0 +1,12 @@
+{
+  "circuits": {
+    "swap": "64a4d7f5485ea26166b68b40d070cc680e365bae70f03757803a411cfcd4352a",
+    "joinsplit": "9cd7f8771e0e711b44f12c1e33c5cce9105132d4727f7f759109346ebee9488f"
+  },
+  "crs": {
+    "points": 32768,
+    "g1Sha256": "50d2f4e9567be2b8e382cedfd078b96a3428a94597b7e88c4116e105d578ce77",
+    "g2Sha256": "01797bfc4de5a96f0e516a9ea4537d18786dc30cb991aca4274c95822b69c32f"
+  },
+  "crsHost": "https://crs.aztec-cdn.foundation"
+}
