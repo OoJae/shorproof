@@ -92,6 +92,16 @@ Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their 
   - The guardian can also remove routes, with no cooldown (unlike `pause`, which expires). That can stop swaps until the owner re-adds the route or replaces the guardian, but it never blocks withdrawals or an owner revoking an agent. It is restrict-only, like every guardian power.
 - **Adapter:** stored in the `VerifierRegistry` under `SWAP_ADAPTER`, so replacing it has the same 14-day timelock as a verifier. The v4 adapter accepts only hookless pools on its PoolManager and exact-input single-hop swaps, and reverts unless the whole input is used.
 - **Hatch v2:** claims for policy notes need the owner's key, not the agent's, so an agent can't claim its sub-account's notes to its own address.
+- **Fuzzed under forged proofs** (`contracts/test/SwapInvariants.t.sol`).
+  - Setup: the swap and joinsplit verifiers accept anything, and a scripted adapter either behaves or misbehaves (keeps the input, re-enters, refunds part of it, pulls extra). Forged swaps and unshields are interleaved with shields, donations, route changes by the owner, the guardian and outsiders, pauses, the hatch and time jumps.
+  - What must hold:
+    - Every swap that lands moves balances and `accounted` by exactly the measured amounts and meets its minimum.
+    - Nullifiers and tickets are spent once.
+    - No swap lands while paused or hatched, past its deadline, off-epoch, or on a route that isn't allowed.
+    - The allowlist changes only through `applyRoute` inside its window, or a removal by the owner or guardian.
+    - `accounted` never exceeds the real balance.
+    - The tree freezes at the hatch.
+  - Checking the checks: each was confirmed by removing the matching check from `Pool.sol` and watching the fuzzer fail. Seven mutants, all caught.
 
 ## Quotes
 A wallet sets `minAmountOut` from a quote taken right before proving: `quoteExactIn` then `minOutForSlippage` in `packages/sdk/src/quote.ts`. The quote comes from a contract with Uniswap V4Quoter's `quoteExactInputSingle`: on testnet our `V4MiniQuoter` (`contracts/src/periphery`, deployed by `DeployPoolV2`), on mainnet Uniswap's own V4Quoter. It runs the swap inside an `eth_call` and reverts with the result; a forge test checks that it matches the executed swap exactly. The RPC sees which pair and size you price, not who you are.
