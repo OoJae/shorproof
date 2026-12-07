@@ -9,7 +9,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "score": "tsx scripts/score.ts"
+    "score": "tsx scripts/score.ts",
+    "exposure:scan": "tsx scripts/exposure-scan.ts",
+    "exposure:holders": "tsx scripts/exposure-holders.ts",
+    "exposure:report": "tsx scripts/exposure-report.ts"
   },
   "dependencies": {
     "@shorproof/chain": "workspace:*",

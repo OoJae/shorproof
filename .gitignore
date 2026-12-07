@@ -37,6 +37,7 @@ circuits/**/Prover_*.toml
 
 # indexer snapshots
 services/indexer/.data/
+packages/qscore/.data/
 circuits/spikes/browser-prove/dist/
 
 # rtk test-report output
