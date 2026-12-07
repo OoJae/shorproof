@@ -12,11 +12,12 @@
   "dependencies": {
     "@shorproof/chain": "workspace:*",
     "@shorproof/qscore": "workspace:*",
+    "lenis": "1.3.30",
     "next": "16.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "viem": "2.58.10",
-    "server-only": "0.0.1"
+    "server-only": "0.0.1",
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",

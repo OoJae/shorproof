@@ -22,6 +22,7 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
 | SDK: keys, notes, tree, witness builder, X-Wing note sealing | `packages/sdk` | ✅ 19 tests |
 | Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet: relayed unshield to a fresh address |
+| Site and brand kit: 3D scroll story, Q-Score, claims, testnet log, `/brand` with downloadable assets | `apps/site`, [marketing/BRAND.md](marketing/BRAND.md) | ✅ builds; not deployed yet |
 | Indexer, web app, swap, emergency layer, MCP server | — | 🔜 Phase 1–2 |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).

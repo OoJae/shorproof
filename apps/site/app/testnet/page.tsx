@@ -1,107 +1,124 @@
 import type { Metadata } from "next";
+import { PageHero } from "@/components/ui/PageHero";
+import { CONTRACTS, EXPLORER, TESTNET_TXS, type TestnetTx } from "@/lib/testnet";
 
 export const metadata: Metadata = {
   title: "Live on testnet",
-  description: "Shorproof's shielded pool on Robinhood Chain testnet: contracts and every transaction, with real ZK proofs.",
+  description: "Shorproof's shielded pool on Robinhood Chain testnet: contracts and every transaction, with real zero-knowledge proofs.",
 };
 
-const EXPLORER = "https://explorer.testnet.chain.robinhood.com";
-
-const contracts: [string, string][] = [
-  ["Pool v0", "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c"],
-  ["Joinsplit verifier (ZK UltraHonk)", "0xEA9Ad73708257ebD00Bf2A106C76B78a093E1628"],
-];
-
-const txs: { step: string; hash: string; gas: string; note: string }[] = [
-  {
-    step: "Shield 1 TSLA (test)",
-    hash: "0x7f3e39f78b7602dd5cf853c22b369e40b96fa4f900b088406d823a449b7b006f",
-    gas: "992,252",
-    note: "Only a hash is public. The note opening is sealed with X-Wing (ML-KEM-768 + X25519).",
-  },
-  {
-    step: "Private spend: unshield 0.4, keep 0.6 private",
-    hash: "0xce79411bc79f94f95820263e8ccd056934c713cd46e1f374978a2623a42fd772",
-    gas: "4,620,604",
-    note: "ZK proof generated on a laptop in under 1 second.",
-  },
-  {
-    step: "Spend the private change note",
-    hash: "0x268a6df8d544ebaf335335b4a01c3a6b4e2b37548505d57323e60f80e408fd0b",
-    gas: "4,683,297",
-    note: "A note that only ever existed inside the pool, found by post-quantum trial decryption.",
-  },
+const figures = [
+  { v: "$0.13", k: "per private transfer at today's Robinhood Chain mainnet gas price. Proof verification is about 3.5M of the 4.6M gas." },
+  { v: "835 ms", k: "to generate the zero-knowledge proof for a private spend, on a laptop." },
+  { v: "1,264 B", k: "per sealed note: X-Wing (ML-KEM-768 + X25519) ciphertext plus the encrypted opening." },
 ];
 
 const notYet = [
-  "The relayer runs on testnet but isn't a public endpoint yet. With few users, timing and amounts can still link deposits to withdrawals; this improves as the pool grows.",
+  "The relayer runs on testnet but isn't a public endpoint yet. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
   "No emergency layer yet (canaries, exit hatch, rate limits). Deposits are capped per asset.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
   "Unaudited. Testnet only. Proof soundness relies on BN254 in v1 (see Honest claims).",
 ];
 
-export default function Testnet() {
+function Run({ title, intro, txs }: { title: string; intro: string; txs: TestnetTx[] }) {
   return (
-    <div className="mx-auto max-w-5xl px-5 py-16">
-      <p className="font-mono text-xs tracking-[0.3em] text-lattice">BUILDING IN PUBLIC</p>
-      <h1 className="mt-3 text-4xl font-bold">Live on Robinhood Chain testnet</h1>
-      <p className="mt-4 max-w-3xl text-mute">
-        Real test stock tokens, shielded and spent with real zero-knowledge proofs. Every transaction is below, so check
-        them yourself.
-      </p>
-
-      <h2 className="mt-12 text-xl font-semibold">Contracts</h2>
-      <ul className="mt-4 space-y-2 font-mono text-sm">
-        {contracts.map(([name, addr]) => (
-          <li key={addr}>
-            <span className="text-mute">{name}: </span>
-            <a className="break-all text-lattice hover:underline" href={`${EXPLORER}/address/${addr}`} target="_blank" rel="noreferrer">
-              {addr}
+    <section className="mt-20" aria-label={title} data-reveal>
+      <div className="grid grid-cols-12 gap-x-5 gap-y-3">
+        <h2 className="h3 fade col-span-12 md:col-span-4">{title}</h2>
+        <p className="fade col-span-12 max-w-[56ch] text-ash md:col-span-7 md:col-start-6" style={{ "--i": 1 } as React.CSSProperties}>
+          {intro}
+        </p>
+      </div>
+      <ol className="mt-8 border-t border-rule">
+        {txs.map((t, i) => (
+          <li key={t.hash} className="fade grid grid-cols-12 gap-x-5 gap-y-2 border-b border-rule py-6" style={{ "--i": i + 2 } as React.CSSProperties}>
+            <span className="mono col-span-2 text-xs text-ash md:col-span-1">{String(i + 1).padStart(2, "0")}</span>
+            <div className="col-span-10 md:col-span-5">
+              <p className="text-bone">{t.step}</p>
+              <p className="mt-1 text-sm leading-relaxed text-ash">{t.note}</p>
+            </div>
+            <a
+              href={`${EXPLORER}/tx/${t.hash}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mono link col-span-10 col-start-3 self-start justify-self-start text-sm text-bone md:col-span-3 md:col-start-auto"
+              aria-label={`${t.step}: transaction ${t.hash} on the explorer`}
+            >
+              {t.hash.slice(0, 10)}…{t.hash.slice(-6)} ↗
             </a>
+            <div className="mono col-span-10 col-start-3 flex gap-4 text-xs text-ash md:col-span-3 md:col-start-auto md:flex-col md:items-end md:gap-1">
+              <span>{t.gas ? `${t.gas} gas` : "—"}</span>
+              <span className={t.sender === "Relayer" ? "text-copper" : ""}>sent by {t.sender.toLowerCase()}</span>
+            </div>
           </li>
         ))}
-      </ul>
+      </ol>
+    </section>
+  );
+}
 
-      <h2 className="mt-12 text-xl font-semibold">End-to-end run</h2>
-      <div className="mt-4 overflow-x-auto rounded-2xl border border-line">
-        <table className="w-full min-w-[720px] text-sm">
-          <thead className="bg-panel text-left text-xs text-mute">
-            <tr>
-              <th className="p-4 font-normal">Step</th>
-              <th className="p-4 font-normal">Transaction</th>
-              <th className="p-4 font-normal">Gas</th>
-            </tr>
-          </thead>
-          <tbody>
-            {txs.map((t) => (
-              <tr key={t.hash} className="border-t border-line/60 align-top">
-                <td className="p-4">
-                  <p className="font-semibold">{t.step}</p>
-                  <p className="mt-1 text-mute">{t.note}</p>
-                </td>
-                <td className="p-4 font-mono">
-                  <a className="text-lattice hover:underline" href={`${EXPLORER}/tx/${t.hash}`} target="_blank" rel="noreferrer">
-                    {t.hash.slice(0, 10)}…{t.hash.slice(-6)}
-                  </a>
-                </td>
-                <td className="p-4 font-mono text-mute">{t.gas}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="mt-3 text-xs text-mute">
-        About $0.13 per private transfer at today&apos;s Robinhood Chain gas price. Proof verification is ~3.5M gas of that.
-      </p>
+export default function Testnet() {
+  return (
+    <>
+      <PageHero kicker="Building in public · Chain 46630" lines={["Live on", <em key="t">Robinhood Chain testnet.</em>]} art="hero-testnet">
+        <p>
+          Real test stock tokens, shielded and spent with real zero-knowledge proofs. Every transaction is below. Check
+          them yourself.
+        </p>
+      </PageHero>
 
-      <div className="mt-12 rounded-2xl border border-line bg-panel p-6 text-sm leading-relaxed text-mute">
-        <p className="font-semibold text-ink">What this version does not do yet</p>
-        <ul className="mt-3 list-disc space-y-2 pl-5">
-          {notYet.map((n) => (
-            <li key={n}>{n}</li>
+      <div className="wrap pb-24">
+        <section className="grid grid-cols-1 border-b border-rule md:grid-cols-3" aria-label="Key figures" data-reveal>
+          {figures.map((f, i) => (
+            <div key={f.v} className={`fade py-10 md:py-14 ${i > 0 ? "border-t border-rule md:border-l md:border-t-0 md:pl-8" : ""}`} style={{ "--i": i } as React.CSSProperties}>
+              <p className="serif text-[clamp(3rem,2rem+3vw,5rem)] leading-none">{f.v}</p>
+              <p className="mt-4 max-w-[34ch] text-sm leading-relaxed text-ash">{f.k}</p>
+            </div>
           ))}
-        </ul>
+        </section>
+
+        <section className="mt-20" aria-label="Contracts" data-reveal>
+          <h2 className="h3 fade">Contracts</h2>
+          <ul className="mt-8 border-t border-rule">
+            {CONTRACTS.map((c, i) => (
+              <li key={c.address} className="fade grid grid-cols-12 gap-x-5 gap-y-1 border-b border-rule py-5" style={{ "--i": i + 1 } as React.CSSProperties}>
+                <span className="col-span-12 text-bone md:col-span-4">{c.name}</span>
+                <a
+                  className="mono link col-span-12 justify-self-start break-all text-sm text-ash hover:text-copper md:col-span-8"
+                  href={`${EXPLORER}/address/${c.address}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {c.address} ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <Run
+          title="End-to-end run"
+          intro="Shield one test TSLA, spend part of it privately, then spend the change note that only ever existed inside the pool."
+          txs={TESTNET_TXS.filter((t) => t.run === "direct")}
+        />
+        <Run
+          title="Relayed run"
+          intro="The same flow, but the private spends are submitted by the relayer to a brand-new address. The depositor's wallet never appears in them."
+          txs={TESTNET_TXS.filter((t) => t.run === "relayed")}
+        />
+
+        <section className="mt-24 grid grid-cols-12 gap-x-5 gap-y-6" aria-label="Limitations" data-reveal>
+          <h2 className="h3 fade col-span-12 md:col-span-4">What this version doesn&apos;t do yet</h2>
+          <ul className="col-span-12 border-t border-rule md:col-span-8">
+            {notYet.map((n, i) => (
+              <li key={n} className="fade flex gap-5 border-b border-rule py-5 leading-relaxed text-bone/85" style={{ "--i": i + 1 } as React.CSSProperties}>
+                <span className="mono pt-1 text-xs text-copper">{String(i + 1).padStart(2, "0")}</span>
+                {n}
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
-    </div>
+    </>
   );
 }

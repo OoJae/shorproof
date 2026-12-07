@@ -4,6 +4,8 @@ import { notFound, redirect } from "next/navigation";
 import { formatUsd, shareText, shortAddress, xIntentUrl } from "@shorproof/qscore";
 import { getScore, resolveTarget } from "@/lib/score-cache";
 import { ScoreForm } from "@/components/ScoreForm";
+import { Art } from "@/components/brand/Art";
+import { Stamp } from "@/components/brand/Stamp";
 import { SITE_URL, X_HANDLE } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
@@ -16,16 +18,17 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title, openGraph: { title }, twitter: { title } };
 }
 
-const toneClass = {
-  danger: "border-danger/60 text-danger",
-  warn: "border-signal/60 text-signal",
-  neutral: "border-lattice/60 text-lattice",
+// Near-monochrome: copper only for an exposed key.
+const tone = {
+  danger: { color: "#D9773F", text: "text-copper" },
+  warn: { color: "#EDE8DF", text: "text-bone" },
+  neutral: { color: "#9A948A", text: "text-ash" },
 } as const;
 
-const badge = {
-  exposed: "KEY EXPOSED",
-  "not-observed": "KEY NOT OBSERVED",
-  contract: "CONTRACT ACCOUNT",
+const stampText = {
+  exposed: "Key exposed",
+  "not-observed": "Key not observed",
+  contract: "Contract account",
 } as const;
 
 export default async function ScorePage({ params }: Props) {
@@ -38,103 +41,151 @@ export default async function ScorePage({ params }: Props) {
   const r = await getScore(resolved);
   const shareUrl = `${SITE_URL}/score/${r.address}`;
   const intent = xIntentUrl(shareText(r, X_HANDLE), shareUrl);
+  const t = tone[r.verdict.tone];
+  const [head, sub] = r.verdict.headline.split(" — ");
+  const checked = new Date(r.checkedAt);
 
   return (
-    <div className="mx-auto max-w-5xl px-5 py-14">
-      <Link href="/" className="text-sm text-mute hover:text-ink">← Shorproof</Link>
+    <div className="wrap pb-24 pt-28 sm:pt-32">
+      <Link href="/#qscore" className="kicker group inline-flex items-center gap-2 transition-colors hover:text-bone">
+        <span className="transition-transform duration-300 group-hover:-translate-x-1" aria-hidden>
+          ←
+        </span>
+        Q-Score
+      </Link>
 
-      <div className={`mt-6 rounded-3xl border-2 bg-panel p-8 ${toneClass[r.verdict.tone]}`}>
-        <p className="font-mono text-xs tracking-[0.3em]">{badge[r.status]}</p>
-        <h1 className="mt-4 text-3xl font-bold leading-tight text-ink sm:text-4xl">{r.verdict.headline}</h1>
-        <p className="mt-3 max-w-3xl text-mute">{r.verdict.detail}</p>
-        <p className="mt-5 break-all font-mono text-sm text-ink/80">{r.address}</p>
-        <div className="mt-6 flex flex-wrap gap-3">
-          <a
-            href={intent}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-xl bg-ink px-5 py-3 text-sm font-semibold text-void hover:brightness-90"
-          >
-            Share on X
-          </a>
-          <Link href="/#qscore" className="rounded-xl border border-line px-5 py-3 text-sm text-ink hover:border-lattice">
-            Check another wallet
-          </Link>
+      {/* The verdict, set like a certificate. */}
+      <article className="intro relative mt-6 overflow-hidden rounded-[1.75rem] border border-rule bg-graphite">
+        <Art
+          name={`cert-${r.verdict.tone}`}
+          className="pointer-events-none absolute -right-[30%] -top-[30%] h-[120%] w-auto max-w-none opacity-[0.16] sm:-right-[12%]"
+        />
+        <div className="relative grid grid-cols-12 gap-x-5 gap-y-8 p-6 sm:p-10 lg:p-14">
+          <div className="col-span-12 flex flex-wrap items-baseline justify-between gap-3 border-b border-rule pb-5 lg:col-span-12">
+            <p className="kicker">Q-Score certificate</p>
+            <p className="kicker">
+              No. <span className="normal-case text-bone">{shortAddress(r.address)}</span> · {checked.toISOString().slice(0, 10)}
+            </p>
+          </div>
+
+          <div className="col-span-12 lg:col-span-8">
+            <h1 className="h2">
+              <span className="line">
+                <span style={{ "--d": "0.1s" } as React.CSSProperties}>{head}.</span>
+              </span>
+              {sub && (
+                <span className="line">
+                  <span style={{ "--d": "0.18s" } as React.CSSProperties}>
+                    <em className={t.text}>{sub.charAt(0).toUpperCase() + sub.slice(1)}.</em>
+                  </span>
+                </span>
+              )}
+            </h1>
+            <p className="intro-fade lead mt-6 max-w-[56ch] text-bone/85" style={{ "--d": "0.35s" } as React.CSSProperties}>
+              {r.verdict.detail}
+            </p>
+            <p className="intro-fade mono mt-6 break-all text-sm text-ash" style={{ "--d": "0.4s" } as React.CSSProperties}>
+              {r.address}
+            </p>
+            <div className="intro-fade mt-8 flex flex-wrap gap-3" style={{ "--d": "0.5s" } as React.CSSProperties}>
+              <a href={intent} target="_blank" rel="noreferrer" className="btn btn-primary">
+                Share on X <span className="arrow" aria-hidden>↗</span>
+              </a>
+              <a href="#check" className="btn btn-ghost">
+                Check another wallet
+              </a>
+            </div>
+          </div>
+
+          <div className="col-span-12 flex items-start justify-start lg:col-span-4 lg:justify-end">
+            <Stamp id="verdict" text={stampText[r.status]} color={t.color} className="stamp-in h-36 w-36 sm:h-44 sm:w-44" />
+          </div>
         </div>
-      </div>
+      </article>
 
-      <div className="mt-8 grid gap-6 md:grid-cols-3">
-        <div className="rounded-2xl border border-line bg-panel p-6 md:col-span-2">
-          <div className="flex items-baseline justify-between">
-            <h2 className="font-semibold">Holdings behind this key</h2>
-            <p className="font-mono text-lg">{formatUsd(r.totalUsd)}</p>
+      <div className="mt-6 grid grid-cols-12 gap-6">
+        <section className="col-span-12 rounded-[1.75rem] border border-rule p-6 sm:p-8 lg:col-span-8" aria-labelledby="holdings-h" data-reveal>
+          <div className="fade flex flex-wrap items-baseline justify-between gap-3">
+            <h2 id="holdings-h" className="kicker">
+              Holdings behind this key
+            </h2>
+            <p className="serif text-4xl">{formatUsd(r.totalUsd)}</p>
           </div>
           {r.holdings.length === 0 ? (
-            <p className="mt-4 text-sm text-mute">No ETH, USDG, WETH or Robinhood stock tokens found.</p>
+            <p className="fade mt-6 text-sm text-ash">No ETH, USDG, WETH or Robinhood Chain stock tokens found.</p>
           ) : (
-            <table className="mt-4 w-full text-sm">
-              <thead className="text-left text-xs text-mute">
-                <tr>
-                  <th className="pb-2 font-normal">Asset</th>
-                  <th className="pb-2 font-normal">Chain</th>
-                  <th className="pb-2 text-right font-normal">Amount</th>
-                  <th className="pb-2 text-right font-normal">USD</th>
-                </tr>
-              </thead>
-              <tbody className="font-mono">
-                {r.holdings.slice(0, 25).map((h, i) => (
-                  <tr key={i} className="border-t border-line/60">
-                    <td className="py-2">{h.symbol}</td>
-                    <td className="py-2 text-mute">{h.chain}</td>
-                    <td className="py-2 text-right">{Number(h.amount).toLocaleString("en-US", { maximumFractionDigits: 4 })}</td>
-                    <td className="py-2 text-right">{h.usd == null ? <span className="text-mute">n/a</span> : formatUsd(h.usd)}</td>
+            <div className="fade mt-6 overflow-x-auto" style={{ "--i": 1 } as React.CSSProperties}>
+              <table className="w-full min-w-[22rem] text-sm">
+                <thead className="text-left">
+                  <tr className="border-b border-rule">
+                    <th className="kicker pb-3 font-normal">Asset</th>
+                    <th className="kicker pb-3 font-normal">Chain</th>
+                    <th className="kicker pb-3 text-right font-normal">Amount</th>
+                    <th className="kicker pb-3 text-right font-normal">USD</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="mono">
+                  {r.holdings.slice(0, 25).map((h, i) => (
+                    <tr key={i} className="border-b border-rule/70">
+                      <td className="py-3 text-bone">{h.symbol}</td>
+                      <td className="py-3 text-ash">{h.chain}</td>
+                      <td className="py-3 text-right">{Number(h.amount).toLocaleString("en-US", { maximumFractionDigits: 4 })}</td>
+                      <td className="py-3 text-right">{h.usd == null ? <span className="text-ash">n/a</span> : formatUsd(h.usd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           {r.unpriced > 0 && (
-            <p className="mt-3 text-xs text-mute">
-              {r.unpriced} holding{r.unpriced > 1 ? "s" : ""} have no fresh Chainlink feed on Robinhood Chain and aren&apos;t counted in the total.
+            <p className="mt-4 text-xs text-ash">
+              {r.unpriced} holding{r.unpriced > 1 ? "s have" : " has"} no fresh Chainlink feed on Robinhood Chain and
+              {r.unpriced > 1 ? " aren't" : " isn't"} counted in the total.
             </p>
           )}
-        </div>
+        </section>
 
-        <div className="rounded-2xl border border-line bg-panel p-6">
-          <h2 className="font-semibold">Where the key shows up</h2>
-          <ul className="mt-4 space-y-2 font-mono text-sm">
+        <section className="col-span-12 rounded-[1.75rem] border border-rule p-6 sm:p-8 lg:col-span-4" aria-labelledby="nonce-h" data-reveal>
+          <h2 id="nonce-h" className="kicker fade">
+            Where the key shows up
+          </h2>
+          <ul className="fade mt-6 space-y-3" style={{ "--i": 1 } as React.CSSProperties}>
             {r.nonces.map((n) => (
-              <li key={n.name} className="flex justify-between">
-                <span className="text-mute">{n.name}</span>
-                <span className={n.nonce == null ? "text-mute" : n.nonce > 0 ? "text-danger" : "text-ink"}>
+              <li key={n.name} className="mono flex justify-between border-b border-rule/70 pb-3 text-sm">
+                <span className="text-ash">{n.name}</span>
+                <span className={n.nonce == null ? "text-ash" : n.nonce > 0 ? "text-copper" : "text-bone"}>
                   {n.nonce == null ? "unavailable" : n.nonce > 0 ? `${n.nonce.toLocaleString()} tx` : "0 tx"}
                 </span>
               </li>
             ))}
           </ul>
-          <p className="mt-4 text-xs leading-relaxed text-mute">
-            Every transaction a wallet signs reveals its public key. Zero transactions doesn&apos;t make a key safe: off-chain
-            signatures can reveal it too.
+          <p className="fade mt-5 text-xs leading-relaxed text-ash" style={{ "--i": 2 } as React.CSSProperties}>
+            Every transaction a wallet signs reveals its public key. Zero transactions doesn&apos;t make a key safe:
+            off-chain signatures can reveal it too.
+          </p>
+        </section>
+      </div>
+
+      <section id="check" className="mt-6 scroll-mt-24 grid grid-cols-12 gap-x-5 gap-y-8 rounded-[1.75rem] border border-rule p-6 sm:p-10" aria-labelledby="fix-h" data-reveal>
+        <div className="col-span-12 lg:col-span-5">
+          <h2 id="fix-h" className="h3 fade">
+            What would make it <em>Shorproof?</em>
+          </h2>
+          <p className="fade mt-4 leading-relaxed text-ash" style={{ "--i": 1 } as React.CSSProperties}>
+            Moving funds to a fresh address doesn&apos;t fix it: that address&apos;s key is exposed the first time you
+            use it. Shorproof keeps balances in shielded notes, spent with hash-based keys and sealed with post-quantum
+            encryption, so your trading history stays private after Q-Day. We&apos;re building it in public now.
           </p>
         </div>
-      </div>
-
-      <div className="mt-10 rounded-2xl border border-line bg-panel p-6">
-        <h2 className="font-semibold">What would make it Shorproof?</h2>
-        <p className="mt-2 text-sm text-mute">
-          Moving funds to a fresh address doesn&apos;t fix it. That address&apos;s key gets exposed the first time you use it.
-          Shorproof keeps balances in shielded notes. They&apos;re spent with hash-based keys and encrypted with post-quantum
-          cryptography, so your trading history stays private even after Q-Day. We&apos;re building it in public now.
-        </p>
-        <div className="mt-5">
+        <div className="fade col-span-12 lg:col-span-6 lg:col-start-7" style={{ "--i": 2 } as React.CSSProperties}>
           <ScoreForm size="sm" />
         </div>
-      </div>
+      </section>
 
-      <p className="mt-6 text-xs text-mute">
-        Checked {new Date(r.checkedAt).toUTCString()}. Prices come from Chainlink feeds on Robinhood Chain (equities at their last close while markets are shut), and stock-token
-        amounts are share-adjusted (balanceOfUI). The token list is Robinhood&apos;s asset registry, with each address
-        verified on-chain.
+      <p className="mt-8 max-w-[80ch] text-xs leading-relaxed text-ash">
+        Checked {checked.toUTCString()}. Prices come from Chainlink feeds on Robinhood Chain (equities at their last close
+        while markets are shut), and stock-token amounts are share-adjusted (balanceOfUI). The token list is
+        Robinhood&apos;s asset registry, with each address verified on-chain.
       </p>
     </div>
   );

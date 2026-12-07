@@ -1,36 +1,373 @@
 @import "tailwindcss";
 
-/* Shorproof brand — deep space + lattice violet + signal amber. Deliberately NOT green. */
+/*
+ * Shorproof v2: warm onyx, bone, one copper accent (the colour of the quantum machine).
+ * Tokens are documented in marketing/BRAND.md. No green, ever.
+ */
 @theme {
-  --color-void: #07070b;
-  --color-panel: #0f0f17;
-  --color-line: #23233a;
-  --color-ink: #ecebf5;
-  --color-mute: #9a98b3;
-  --color-lattice: #8b7cff;
-  --color-lattice-dim: #4b3fc4;
-  --color-signal: #f5b544;
-  --color-danger: #ff5a5f;
-  --font-sans: var(--font-grotesk), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+  --color-onyx: #0b0a09;
+  --color-graphite: #161412;
+  --color-rule: #2b2824;
+  --color-bone: #ede8df;
+  --color-ash: #9a948a;
+  --color-copper: #d9773f;
+
+  --font-display: var(--font-bodoni), "Didot", "Bodoni 72", Georgia, serif;
+  --font-sans: var(--font-instrument), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-fragment), ui-monospace, "SFMono-Regular", monospace;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-html,
+:root {
+  --gutter: clamp(1.25rem, 0.8rem + 2vw, 3rem);
+  --t-display: clamp(3.25rem, 1.4rem + 7.6vw, 10rem);
+  --t-h2: clamp(2.5rem, 1.45rem + 4.4vw, 6.25rem);
+  --t-h3: clamp(1.75rem, 1.3rem + 1.6vw, 2.75rem);
+  --t-lead: clamp(1.0625rem, 0.98rem + 0.35vw, 1.3125rem);
+  color-scheme: dark;
+}
+
+html {
+  background: var(--color-onyx);
+  color: var(--color-bone);
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+}
+
 body {
-  background: var(--color-void);
-  color: var(--color-ink);
-}
-
-/* Lattice backdrop: a faint isometric grid (the math we hide in). */
-.lattice-bg {
-  background-image:
-    radial-gradient(circle at 50% -20%, rgba(139, 124, 255, 0.18), transparent 60%),
-    linear-gradient(rgba(139, 124, 255, 0.07) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(139, 124, 255, 0.07) 1px, transparent 1px);
-  background-size: 100% 100%, 32px 32px, 32px 32px;
+  background: var(--color-onyx);
+  font-family: var(--font-sans);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 ::selection {
-  background: var(--color-lattice);
-  color: var(--color-void);
+  background: var(--color-copper);
+  color: var(--color-onyx);
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--color-copper);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* ---------- Layout ---------- */
+
+.wrap {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+/* ---------- Type ---------- */
+
+.display,
+.h2,
+.h3,
+.serif {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.display {
+  font-size: var(--t-display);
+  line-height: 0.92;
+  letter-spacing: -0.035em;
+}
+.h2 {
+  font-size: var(--t-h2);
+  line-height: 0.98;
+  letter-spacing: -0.03em;
+}
+.h3 {
+  font-size: var(--t-h3);
+  line-height: 1.05;
+}
+.display em,
+.h2 em,
+.h3 em {
+  font-style: italic;
+  font-weight: 400;
+}
+.lead {
+  font-size: var(--t-lead);
+  line-height: 1.55;
+  color: var(--color-bone);
+  text-wrap: pretty;
+}
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-ash);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-feature-settings: "zero" 1;
+}
+
+/* ---------- Links and buttons ---------- */
+
+.link {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 100% 1px;
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  text-decoration: none;
+  transition: color 0.3s var(--ease-out-expo);
+}
+.link:hover {
+  color: var(--color-copper);
+}
+
+.btn {
+  --h: 3.25rem;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: var(--h);
+  padding: 0 1.5rem;
+  border-radius: 999px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  isolation: isolate;
+  transition: transform 0.3s var(--ease-out-expo), color 0.35s var(--ease-out-expo), border-color 0.35s var(--ease-out-expo);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+/* The fill wipes up from below on hover (transform only). */
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  transform: translateY(101%);
+  transition: transform 0.45s var(--ease-out-expo);
+}
+.btn:hover::before {
+  transform: translateY(0);
+}
+.btn:active {
+  transform: scale(0.965);
+}
+.btn .arrow {
+  display: inline-block;
+  transition: transform 0.4s var(--ease-out-expo);
+}
+.btn:hover .arrow {
+  transform: translateX(4px);
+}
+.btn-primary {
+  background: var(--color-copper);
+  color: var(--color-onyx);
+}
+.btn-primary::before {
+  background: var(--color-bone);
+}
+.btn-ghost {
+  border: 1px solid color-mix(in oklab, var(--color-ash) 70%, transparent);
+  color: var(--color-bone);
+}
+.btn-ghost::before {
+  background: var(--color-bone);
+}
+.btn-ghost:hover {
+  color: var(--color-onyx);
+  border-color: var(--color-bone);
+}
+.btn[disabled] {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* ---------- Motion ---------- */
+
+/* Hero intro: one choreographed moment, CSS only so it runs before hydration. */
+@keyframes rise {
+  from {
+    transform: translateY(105%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.line {
+  display: block;
+  overflow: hidden;
+  /* Room for descenders and italic overhang inside the mask. */
+  padding-bottom: 0.08em;
+  margin-bottom: -0.08em;
+  padding-right: 0.12em;
+  margin-right: -0.12em;
+}
+.line > span {
+  display: inline-block;
+  will-change: transform;
+}
+.intro .line > span {
+  animation: rise 1.2s var(--ease-out-expo) both;
+  animation-delay: var(--d, 0s);
+}
+.intro-fade {
+  animation: fade-up 1s var(--ease-out-expo) both;
+  animation-delay: var(--d, 0s);
+}
+
+/* Scroll reveals: fire once (set by components/motion/Motion.tsx). Hidden only when JS runs. */
+.js [data-reveal] .line > span {
+  transform: translateY(105%);
+  transition: transform 1s var(--ease-out-expo);
+  transition-delay: calc(var(--i, 0) * 0.08s);
+}
+.js [data-reveal][data-in] .line > span {
+  transform: translateY(0);
+}
+.js [data-reveal] .fade {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 0.9s var(--ease-out-expo), transform 0.9s var(--ease-out-expo);
+  transition-delay: calc(0.15s + var(--i, 0) * 0.08s);
+}
+.js [data-reveal][data-in] .fade {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* A stamp lands: scale down and settle at its resting angle. */
+@keyframes stamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.7) rotate(-28deg);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-9deg);
+  }
+}
+.stamp-in {
+  transform: rotate(-9deg);
+  animation: stamp 0.75s var(--ease-out-expo) both;
+  animation-delay: var(--d, 0.5s);
+}
+
+/* Page enter (app/template.tsx). */
+.page-enter {
+  /* "backwards", not "both": a transform left on this wrapper would trap the fixed 3D canvas. */
+  animation: fade-up 0.7s var(--ease-out-expo) backwards;
+}
+
+/* Ticker tape. */
+@keyframes ticker {
+  to {
+    transform: translateX(-50%);
+  }
+}
+.ticker-track {
+  display: flex;
+  width: max-content;
+  animation: ticker 60s linear infinite;
+}
+.ticker:hover .ticker-track {
+  animation-play-state: paused;
+}
+
+/* Spinner seal for pending states. */
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.spin {
+  animation: spin 1.6s linear infinite;
+}
+
+/* Grain: static, cheap, over everything. */
+.grain {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.07;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+/* Live dot. */
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.live-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--color-copper);
+  animation: pulse 2.4s var(--ease-in-out) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .intro .line > span,
+  .intro-fade,
+  .stamp-in,
+  .page-enter,
+  .ticker-track,
+  .spin,
+  .live-dot {
+    animation: none !important;
+  }
+  .js [data-reveal] .line > span,
+  .js [data-reveal] .fade {
+    transform: none !important;
+    opacity: 1 !important;
+    transition: none !important;
+  }
+  .btn,
+  .btn::before,
+  .btn .arrow {
+    transition: none !important;
+  }
+  .ticker-track {
+    flex-wrap: wrap;
+    width: auto;
+  }
+  .ticker-dup {
+    display: none !important;
+  }
 }

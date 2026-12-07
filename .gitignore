@@ -27,6 +27,7 @@ keystore/
 .DS_Store
 *.log
 .vercel
+.playwright-mcp/
 
 # local browser-automation artifacts
 .playwright-mcp/
