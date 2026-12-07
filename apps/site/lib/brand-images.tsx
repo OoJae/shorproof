@@ -13,6 +13,8 @@ export const BRAND_IMAGES = {
 } as const;
 export type BrandImageName = keyof typeof BRAND_IMAGES;
 
+const HYPHEN_BOTTOM = 28; // px above the span bottom; tuned by eye against the 44 px italic
+
 export async function renderBrandImage(name: BrandImageName) {
   const { width, height } = BRAND_IMAGES[name];
   const fonts = await ogFonts();
@@ -71,8 +73,13 @@ export async function renderBrandImage(name: BrandImageName) {
           <img src={sealImage({ strands: 44, width: 0.12, opacity: 0.6 })} width={760} height={760} style={{ position: "absolute", right: -230, top: -130 }} alt="" />
           <div style={{ position: "absolute", left: 110, top: 140, display: "flex", flexDirection: "column" }}>
             <img src={wordmarkImage()} width={Math.round(wmH * WORDMARK_ASPECT)} height={wmH} alt="" />
-            <div style={{ marginTop: 30, fontFamily: "Bodoni", fontStyle: "italic", fontSize: 44, color: C.bone }}>
-              Private trades that outlive Q-Day.
+            {/* The display cut's hyphen is a 4/2000 em hairline, invisible at 44 px: draw it. */}
+            <div style={{ marginTop: 30, display: "flex", alignItems: "flex-end", fontFamily: "Bodoni", fontStyle: "italic", fontSize: 44, color: C.bone }}>
+              <span>Private trades that outlive Q</span>
+              <span style={{ display: "flex", position: "relative", width: 16, height: 44 }}>
+                <span style={{ position: "absolute", left: 4, bottom: HYPHEN_BOTTOM, width: 10, height: 1.6, background: C.bone }} />
+              </span>
+              <span>Day.</span>
             </div>
             <div style={{ marginTop: 26, fontFamily: "Fragment", fontSize: 17, letterSpacing: 3, color: C.ash }}>
               QUANTUM-PRIVATE TRADING · BUILT ON ROBINHOOD CHAIN
