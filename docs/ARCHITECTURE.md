@@ -1,0 +1,67 @@
+# Architecture (v1)
+
+Legend: ✅ built · 🔜 planned. Domain tags are in `circuits/lib/src/domains.nr` (`T_AUTH` = `0x53500001` … `T_NODE` = `0x53500006`). `P2` means Poseidon2.
+
+## Keys ✅ (circuit side) · 🔜 (SDK derivation)
+One seed derives every key:
+
+| Key | Derivation |
+|---|---|
+| `sk` | the seed |
+| `auth` | `P2(T_AUTH, sk)` |
+| `nk` (nullifier key) | `P2(T_NK, sk)` |
+| `npk` (note public key) | `P2(T_NPK, auth)` |
+| X-Wing keypair | `kemKeyPairFromSeed`, deterministic so wallets can be recovered |
+
+There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
+
+## Notes ✅
+- **Note fields:** `Note { npk, asset, value: u128, rho, policy_hash }`.
+- **Commitment:** `cm = P2(T_CM, npk, asset, value, rho, policy_hash)`.
+- **Nullifier:** `nf = P2(T_NF, nk, cm, position)`. It depends on a secret, so the leaf position alone doesn't let anyone link it.
+- **Tree:** Poseidon2, depth 32. Roots are computed **on-chain only**, with a history of about 1024 roots.
+
+## Encryption
+| Recipient | Scheme | Status |
+|---|---|---|
+| Notes to others | X-Wing encapsulate → SHAKE256 KDF → ChaCha20-Poly1305 with `cm` as AAD. 1,264 B per note. The recipient trial-decrypts and checks the opening against `cm` | ✅ `packages/sdk/src/crypto/kem.ts` |
+| Self notes (change, swap outputs, agent outputs) | Poseidon2-sponge cipher keyed by the viewing key, proven in-circuit | 🔜 `circuits/lib/symenc.nr` |
+| Swap outputs | `rho = H(seed, nf_0)` with a public amount, so no ciphertext is needed | 🔜 |
+
+**Scanning cost:** 1.44 ms per foreign note. Mitigations are listed in `docs/spikes/PHASE0.md`; the main one is contact-channel tags.
+
+## Proofs
+- **Language and prover:** Noir 1.0 with ZK UltraHonk (`-t evm`).
+- **Circuits:** ✅ `joinsplit` (2-in/2-out, membership, nullifiers, conservation, `ext_hash` binding the relayer, fee, recipient and deadline). 🔜 `swap`, 🔜 `agent_swap`.
+- **Verifiers:** generated verifiers go behind 🔜 `VerifierRegistry`, with a timelock of at least 14 days.
+- **Where proving runs:** in the browser via bb.js in a web worker (COOP/COEP).
+
+## Flows (`contracts/src/Pool.sol` 🔜)
+- **Shield:** a public deposit. The contract computes `cm` on-chain, so no proof is needed.
+- **Joinsplit:** covers transfer, split/merge and unshield.
+- **Swap:**
+  1. nullify the inputs;
+  2. `UniV4SwapAdapter` performs the swap;
+  3. the contract completes a partial note on-chain.
+- **Relayer** (`services/relayer` 🔜): submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
+- **Indexer** (`services/indexer` 🔜): clients download the whole tree and never request a single path.
+
+## Emergency layer 🔜
+- **Guardian pause:** restrict-only, and it expires automatically after at most 7 days.
+- **Shor Bounty canaries** (BN254 trapdoor τ, and a secp256k1 nothing-up-my-sleeve point): commit-reveal claims, paid in ETH, and a successful claim triggers the hatch.
+- **Hatch:** can't be undone. Claims only count notes under a pre-trigger checkpoint root. Users commit `H(nf, recipient, salt)`, then reveal; reveals are checked with pure Poseidon2 and payouts are pro-rata.
+- **Primary defence:** TVL caps and per-asset withdrawal rate limits (`AssetRegistry`).
+
+## AI agents 🔜
+- **Policy:** `policy_hash` sits inside the note and is proven privately. A policy covers allowlists, a per-swap cap, `max_fee` and an expiry.
+- **Rate limits:** epoch tickets `H(agent_nk, epoch, k)` with `k < K`.
+- **What agents can do:** swap only into notes with the same owner and policy. They can never unshield or transfer.
+- **MCP server:** stdio, keys in the OS keychain. Tools: `get_quote`, `private_swap`, `get_private_balance`, `get_policy`.
+
+## Q-Score ✅
+- **Per address:** nonces on four chains, holdings across 205 verified stock tokens plus ETH, WETH and USDG, and Chainlink prices.
+- **Labels:** **exposed** or **not observed**, never "safe".
+- **Privacy:** lookups are never logged; results sit in a 5-minute in-memory cache.
+
+## Stylus
+Activations are paused on 46630 and 4663 (checked 2026-12-07). v1 is all Solidity. Phase 3's hash-based verifier targets Stylus if activations reopen, and falls back to a Solidity FRI verifier otherwise.

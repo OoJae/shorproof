@@ -1,0 +1,32 @@
+# deps / builds
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+.turbo/
+
+# noir / rust
+target/
+circuits/**/proofs/
+circuits/**/Prover.toml.local
+
+# foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/31337/
+
+# secrets — never commit keys
+.env
+.env.*
+!.env.example
+*.key
+keystore/
+
+# misc
+.DS_Store
+*.log
+.vercel
+
+# local browser-automation artifacts
+.playwright-mcp/

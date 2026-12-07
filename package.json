@@ -1,0 +1,17 @@
+{
+  "name": "shorproof",
+  "private": true,
+  "description": "Shorproof — quantum-private trading on Robinhood Chain",
+  "packageManager": "pnpm@11.1.2",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @shorproof/site dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "sync:stocks": "pnpm --filter @shorproof/chain sync:stocks",
+    "spike:xwing": "pnpm --filter @shorproof/sdk spike:xwing"
+  }
+}

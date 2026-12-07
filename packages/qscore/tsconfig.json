@@ -1,0 +1,4 @@
+{
+  "extends": "../chain/tsconfig.json",
+  "include": ["src", "scripts", "test"]
+}
