@@ -50,22 +50,33 @@ describe("recovery phrase", () => {
 describe("account derivation", () => {
   it("is deterministic and recoverable from the phrase alone", () => {
     const p = generateRecoveryPhrase();
-    const a = accountFromPhrase(p);
-    const b = accountFromPhrase(p);
+    const a = accountFromPhrase(p, "testnet");
+    const b = accountFromPhrase(p, "testnet");
     expect(a.spend).toEqual(b.spend);
     expect(a.kem.publicKey).toEqual(b.kem.publicKey);
     expect(a.spend.sk > 0n && a.spend.sk < FIELD_MODULUS).toBe(true);
   });
 
   it("pins the derivation (changing it would orphan every user's notes)", () => {
-    const a = accountFromEntropy(new Uint8Array(32));
-    expect(a.spend.sk.toString(16)).toMatchInlineSnapshot(`"d955cd0f31b8a2d0635f191942f6ca91446168cdeedb3ca0bec517ecf7d7444"`);
-    expect(bytesToHex(a.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0x9d1c56059b5c1046a0b0182084a6b7ba"`);
+    const t = accountFromEntropy(new Uint8Array(32), "testnet");
+    expect(t.spend.sk.toString(16)).toMatchInlineSnapshot(`"18a3f3eee23e7dabb77c9c4697101f3aa6298be159fd79d64f8efd0ebaba6ece"`);
+    expect(bytesToHex(t.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0xf7dba98918254cd202b9db3849fa001b"`);
+    const m = accountFromEntropy(new Uint8Array(32), "mainnet");
+    expect(m.spend.sk.toString(16)).toMatchInlineSnapshot(`"dc8d33e3b7fe5cdf69b72a44a1e8598da3cb178b3f4441e2f01eeca0a4a08a"`);
+    expect(bytesToHex(m.kem.publicKey.subarray(0, 16))).toMatchInlineSnapshot(`"0xd850c1a5502613610a5002a957d7cfa1"`);
+  });
+
+  it("gives unrelated keys on testnet and mainnet (a hatch claim on one never exposes the other)", () => {
+    const entropy = crypto.getRandomValues(new Uint8Array(32));
+    const t = accountFromEntropy(entropy, "testnet");
+    const m = accountFromEntropy(entropy, "mainnet");
+    for (const k of ["sk", "auth", "nk", "npk"] as const) expect(t.spend[k]).not.toBe(m.spend[k]);
+    expect(t.kem.publicKey).not.toEqual(m.kem.publicKey);
   });
 
   it("gives keys unrelated to an Ethereum wallet made from the same words", () => {
     const eth = mnemonicToAccount(ZERO_PHRASE);
-    const a = accountFromPhrase(ZERO_PHRASE);
+    const a = accountFromPhrase(ZERO_PHRASE, "testnet");
     const ethKey = BigInt(bytesToHex(eth.getHdKey().privateKey!));
     const bip39Seed = BigInt(bytesToHex(mnemonicToSeedSync(ZERO_PHRASE).subarray(0, 32)));
     for (const k of [a.spend.sk, a.spend.nk, a.spend.auth]) {
@@ -75,7 +86,7 @@ describe("account derivation", () => {
   });
 
   it("X-Wing keys from the phrase open notes sealed to the address", () => {
-    const a = accountFromPhrase(generateRecoveryPhrase());
+    const a = accountFromPhrase(generateRecoveryPhrase(), "testnet");
     const cm = new Uint8Array(32).fill(7);
     const ct = sealNote(addressOf(a).kemPublicKey, new Uint8Array([1, 2, 3]), cm);
     expect(openNote(a.kem.secretKey, ct, cm)).toEqual(new Uint8Array([1, 2, 3]));
@@ -83,7 +94,7 @@ describe("account derivation", () => {
 });
 
 describe("Shorproof address", () => {
-  const a = accountFromPhrase(generateRecoveryPhrase());
+  const a = accountFromPhrase(generateRecoveryPhrase(), "testnet");
   const addr = addressOf(a);
 
   it("round-trips with the network prefix", () => {

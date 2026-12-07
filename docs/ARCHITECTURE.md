@@ -7,13 +7,14 @@ Everything comes from a **24-word recovery phrase made in the browser** (BIP-39 
 
 | Key | Derivation |
 |---|---|
-| `sk` | `SHAKE256("shorproof/v1/spend-key" ‖ entropy, 64 bytes) mod p` |
+| `sk` | `SHAKE256("shorproof/v1/spend-key" ‖ chainId ‖ entropy, 64 bytes) mod p` (chainId as 8 bytes, big-endian) |
 | `auth` | `P2(T_AUTH, sk)` |
 | `nk` (nullifier key) | `P2(T_NK, sk)` |
 | `npk` (note public key) | `P2(T_NPK, auth)` |
-| X-Wing keypair | `kemKeyPairFromSeed(SHAKE256("shorproof/v1/xwing-seed" ‖ entropy, 32 bytes))` |
+| X-Wing keypair | `kemKeyPairFromSeed(SHAKE256("shorproof/v1/xwing-seed" ‖ chainId ‖ entropy, 32 bytes))` |
 
-- **Rule:** every key other than the four spend keys derives from the entropy with its own domain tag, never from `sk`. Keep it that way for future keys (such as the self-note viewing key) too.
+- **Rule:** every key other than the four spend keys derives from the entropy with its own domain tag, never from `sk`. Keep it that way for future keys (such as the self-note viewing key) too: a hatch claim publishes `sk` (see [EMERGENCY.md](EMERGENCY.md)).
+- **Per chain:** the chain id (46630 testnet, 4663 mainnet) is in every derivation. One phrase gives unrelated keys and addresses on each network, so a claim on one never exposes the other.
 - There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
 - The same 24 words used as an Ethereum seed phrase give unrelated keys (tested), and the app warns never to type them into a wallet.
 

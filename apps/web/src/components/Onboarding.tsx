@@ -10,6 +10,7 @@ import {
   WrongPasswordError,
 } from "@shorproof/sdk";
 import { createVault, forgetVault, loadVault, unlock } from "../lib/privateWallet";
+import { NETWORK } from "../lib/config";
 import { errorText } from "../lib/format";
 import { Button, Card, Field, Notice } from "./ui";
 
@@ -202,7 +203,7 @@ function SetPassword({ phrase, onDone }: { phrase: string; onDone: (a: Account) 
     try {
       const entropy = phraseToEntropy(phrase);
       await createVault(entropy, pw);
-      const account = accountFromEntropy(entropy);
+      const account = accountFromEntropy(entropy, NETWORK);
       entropy.fill(0);
       onDone(account);
     } catch (e) {

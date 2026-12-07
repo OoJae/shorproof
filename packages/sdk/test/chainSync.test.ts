@@ -8,8 +8,8 @@ import { bytesToHex } from "../src/joinsplit";
 import { MerkleTree } from "../src/tree";
 
 const POOL = "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c" as const;
-const me = accountFromEntropy(new Uint8Array(32).fill(1));
-const other = accountFromEntropy(new Uint8Array(32).fill(2));
+const me = accountFromEntropy(new Uint8Array(32).fill(1), "testnet");
+const other = accountFromEntropy(new Uint8Array(32).fill(2), "testnet");
 const asset = 0xc9f9c86933092bbbfff3ccb4b105a4a94bf3bd4en;
 
 type Log = { eventName: "Shielded" | "Transacted"; blockNumber: bigint; logIndex: number; args: Record<string, unknown> };

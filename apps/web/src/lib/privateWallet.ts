@@ -66,7 +66,7 @@ export async function unlock(password: string): Promise<Account> {
   if (!v) throw new Error("no account on this device");
   const entropy = await openVault(v, password);
   try {
-    return accountFromEntropy(entropy);
+    return accountFromEntropy(entropy, NETWORK);
   } finally {
     entropy.fill(0);
   }

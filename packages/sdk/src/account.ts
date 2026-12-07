@@ -2,9 +2,14 @@
  * A Shorproof account: one random recovery phrase → every private key.
  *
  *   entropy  = 256 random bits, shown to the user as a 24-word BIP-39 phrase
- *   sk       = SHAKE256("shorproof/v1/spend-key" || entropy, 64 bytes) mod p
- *   kemSeed  = SHAKE256("shorproof/v1/xwing-seed" || entropy, 32 bytes)
+ *   chain    = the chain id as 8 bytes, big-endian (46630 testnet, 4663 mainnet)
+ *   sk       = SHAKE256("shorproof/v1/spend-key" || chain || entropy, 64 bytes) mod p
+ *   kemSeed  = SHAKE256("shorproof/v1/xwing-seed" || chain || entropy, 32 bytes)
  *   auth, nk, npk from sk (notes.ts) · X-Wing keypair from kemSeed (crypto/kem.ts)
+ *
+ * The chain id keeps one phrase's testnet and mainnet keys unrelated. A hatch claim
+ * (contracts/src/emergency/Hatch.sol) publishes sk, so a claim on one chain must not expose
+ * the keys of another. It also stops a testnet address from being linkable to the mainnet one.
  *
  * The phrase is used as raw entropy, NOT through BIP-39's PBKDF2 seed and NOT through BIP-32,
  * and every output is domain-tagged. So the same 24 words imported into an Ethereum wallet give
@@ -27,6 +32,10 @@ import { deriveKeys, type SpendingKeys } from "./notes";
 
 export const ENTROPY_BYTES = 32;
 export const PHRASE_WORDS = 24;
+
+/** Which Robinhood Chain network an account or address belongs to. */
+export type AddressNetwork = "testnet" | "mainnet";
+export const NETWORK_CHAIN_ID: Record<AddressNetwork, number> = { testnet: 46630, mainnet: 4663 };
 
 const TAG_SPEND = utf8ToBytes("shorproof/v1/spend-key");
 const TAG_KEM = utf8ToBytes("shorproof/v1/xwing-seed");
@@ -60,18 +69,29 @@ export const entropyToPhrase = (entropy: Uint8Array): string => {
   return entropyToMnemonic(entropy, wordlist);
 };
 
-export function accountFromEntropy(entropy: Uint8Array): Account {
+function chainIdBytes(network: AddressNetwork): Uint8Array {
+  const id = NETWORK_CHAIN_ID[network];
+  if (id === undefined) throw new Error(`unknown network ${String(network)}`);
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(id));
+  return out;
+}
+
+/** The account for `network`. The same entropy gives unrelated keys on each network. */
+export function accountFromEntropy(entropy: Uint8Array, network: AddressNetwork): Account {
   if (entropy.length !== ENTROPY_BYTES) throw new Error(`entropy must be ${ENTROPY_BYTES} bytes`);
+  const chain = chainIdBytes(network);
   // 512 bits reduced mod p: the bias is below 2^-250.
-  const sk = BigInt(bytesToHex(shake256(concatBytes(TAG_SPEND, entropy), { dkLen: 64 }))) % FIELD_MODULUS;
+  const sk = BigInt(bytesToHex(shake256(concatBytes(TAG_SPEND, chain, entropy), { dkLen: 64 }))) % FIELD_MODULUS;
   if (sk === 0n) throw new Error("degenerate spend key"); // probability ~2^-254
   return {
     spend: deriveKeys(sk),
-    kem: kemKeyPairFromSeed(shake256(concatBytes(TAG_KEM, entropy), { dkLen: 32 })),
+    kem: kemKeyPairFromSeed(shake256(concatBytes(TAG_KEM, chain, entropy), { dkLen: 32 })),
   };
 }
 
-export const accountFromPhrase = (phrase: string): Account => accountFromEntropy(phraseToEntropy(phrase));
+export const accountFromPhrase = (phrase: string, network: AddressNetwork): Account =>
+  accountFromEntropy(phraseToEntropy(phrase), network);
 
 // ------------------------------------------------------------------ addresses
 
@@ -84,7 +104,6 @@ export interface ShorproofAddress {
   kemPublicKey: Uint8Array;
 }
 
-export type AddressNetwork = "testnet" | "mainnet";
 const HRP: Record<AddressNetwork, string> = { testnet: "tshor", mainnet: "shor" };
 const ADDRESS_VERSION = 1;
 const ADDRESS_PAYLOAD_BYTES = 1 + 32 + XWING_PUBLIC_KEY_BYTES;
