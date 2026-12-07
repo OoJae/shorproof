@@ -15,11 +15,21 @@ One seed derives every key:
 
 There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
 
-## Notes ✅
+## Notes ✅ (circuit, SDK and Pool)
 - **Note fields:** `Note { npk, asset, value: u128, rho, policy_hash }`.
-- **Commitment:** `cm = P2(T_CM, npk, asset, value, rho, policy_hash)`.
+- **Commitment, in two halves:**
+  - `partial = P2(T_PNOTE, npk, rho, policy_hash)` is the private half.
+  - `cm = P2(T_CM, partial, asset, value)` adds the public half.
+  - A shield publishes only `partial`, and the Pool completes `cm` with the real token and amount. Swaps will do the same with the output asset and amount. Publishing `npk` at shield time would link every deposit by the same owner, so it is never published.
 - **Nullifier:** `nf = P2(T_NF, nk, cm, position)`. It depends on a secret, so the leaf position alone doesn't let anyone link it.
-- **Tree:** Poseidon2, depth 32. Roots are computed **on-chain only**, with a history of about 1024 roots.
+- **Tree:** Poseidon2, depth 32. Roots are computed **on-chain only** (`contracts/src/tree/PoseidonMerkleTree.sol`, eth2-deposit-contract insertion) and kept in a 1024-root history.
+- **One hash, four implementations:**
+  - Noir;
+  - TypeScript (`packages/sdk`);
+  - Solidity (generated from the same constants by `packages/sdk/scripts/gen-solidity.ts`);
+  - an independent Python reference (`vectors/gen_vectors.py`).
+
+  All four must reproduce `vectors/shorproof-v1.json`.
 
 ## Encryption
 | Recipient | Scheme | Status |
@@ -36,15 +46,18 @@ There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
 - **Verifiers:** generated verifiers go behind 🔜 `VerifierRegistry`, with a timelock of at least 14 days.
 - **Where proving runs:** in the browser via bb.js in a web worker (COOP/COEP).
 
-## Flows (`contracts/src/Pool.sol` 🔜)
-- **Shield:** a public deposit. The contract computes `cm` on-chain, so no proof is needed.
-- **Joinsplit:** covers transfer, split/merge and unshield.
+## Flows (`contracts/src/Pool.sol`: shield and joinsplit ✅ on testnet, see docs/TESTNET.md)
+- **Shield ✅:** a public deposit of `partial` plus the amount. The contract computes `cm` on-chain, so no proof is needed. Fee-on-transfer tokens and amounts over the cap are rejected.
+- **Joinsplit ✅:** covers transfer, split/merge and unshield.
+  - `ext_hash = keccak(chainId, pool, recipient, relayer, deadline, ctHash) mod p` binds the proof to its recipient, fee payee, deadline and ciphertexts.
+  - Nullifiers and commitments must be canonical field elements, so `nf + p` can't double-spend.
+  - Delisting an asset never blocks withdrawals.
 - **Swap:**
   1. nullify the inputs;
   2. `UniV4SwapAdapter` performs the swap;
   3. the contract completes a partial note on-chain.
-- **Relayer** (`services/relayer` 🔜): submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
-- **Indexer** (`services/indexer` 🔜): clients download the whole tree and never request a single path.
+- **Relayer** (`services/relayer` 🔜; until it exists, the submitting EOA links shield and unshield): submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
+- **Indexer** (`services/indexer` 🔜): clients download the whole tree and never request a single path. Today the SDK syncs straight from Pool events ✅.
 
 ## Emergency layer 🔜
 - **Guardian pause:** restrict-only, and it expires automatically after at most 7 days.

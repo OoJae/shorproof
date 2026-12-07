@@ -100,9 +100,9 @@ This tests custody only; it is not a private shield. The real shield and unshiel
 ## 6. Still open
 
 - [x] Real testnet `Stock` tokens: custody round trip done and `uiMultiplier` semantics confirmed (§5).
-- [ ] Private shield and unshield through `Pool.sol` (needs Poseidon2 in Solidity and the tree).
+- [x] Private shield and unshield through `Pool.sol`: done on testnet (docs/TESTNET.md).
 - [ ] Find or deploy a v4 `PoolManager` on testnet.
-- [ ] Poseidon2 in Solidity: gas per hash and per tree insert, with cross-language vectors.
+- [x] Poseidon2 in Solidity: 21.6k gas per permutation, about 0.84M per insert + root update. Cross-language vectors are in `vectors/`. An optimised bytecode version is possible later (~12k gas).
 - [ ] Browser proving time (bb.js WASM in a web worker, COOP/COEP).
 - [ ] An independent cryptographer to review the ZK-hiding claim.
 

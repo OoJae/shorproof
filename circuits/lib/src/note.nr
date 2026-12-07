@@ -1,7 +1,14 @@
-//! Notes: cm = P2(T_CM, npk, asset, value, rho, policy_hash)
-//!        nf = P2(T_NF, nk, cm, position)
+//! Notes are committed in two halves so the private half never has to be revealed:
+//!
+//!   partial = P2(T_PNOTE, npk, rho, policy_hash)   private half: owner, randomness, policy
+//!   cm      = P2(T_CM, partial, asset, value)      public half added by whoever knows it
+//!   nf      = P2(T_NF, nk, cm, position)
+//!
+//! A shield publishes only `partial` (plus the public asset and amount), and the Pool computes
+//! `cm` on-chain. Swaps do the same with the output asset and amount. Revealing npk on shield
+//! would link every deposit made by the same owner, and partial notes avoid that.
 
-use crate::domains::{T_CM, T_NF};
+use crate::domains::{T_CM, T_NF, T_PNOTE};
 use poseidon::poseidon2::Poseidon2;
 
 pub struct Note {
@@ -12,12 +19,21 @@ pub struct Note {
     pub policy_hash: Field, // 0 = owner note; non-zero = agent sub-account policy
 }
 
+pub fn partial_commitment(npk: Field, rho: Field, policy_hash: Field) -> Field {
+    Poseidon2::hash([T_PNOTE, npk, rho, policy_hash], 4)
+}
+
+pub fn complete_commitment(partial: Field, asset: Field, value: u128) -> Field {
+    Poseidon2::hash([T_CM, partial, asset, value as Field], 4)
+}
+
 impl Note {
+    pub fn partial(self) -> Field {
+        partial_commitment(self.npk, self.rho, self.policy_hash)
+    }
+
     pub fn commitment(self) -> Field {
-        Poseidon2::hash(
-            [T_CM, self.npk, self.asset, self.value as Field, self.rho, self.policy_hash],
-            6,
-        )
+        complete_commitment(self.partial(), self.asset, self.value)
     }
 }
 

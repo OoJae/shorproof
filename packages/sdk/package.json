@@ -9,12 +9,17 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "spike:xwing": "tsx spikes/xwing.ts"
+    "spike:xwing": "tsx spikes/xwing.ts",
+    "gen:solidity": "tsx scripts/gen-solidity.ts",
+    "fixture:joinsplit": "tsx scripts/make-joinsplit-fixture.ts",
+    "e2e:testnet": "tsx scripts/e2e-testnet.ts"
   },
   "dependencies": {
+    "@noble/ciphers": "2.4.0",
     "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.7.1",
-    "@noble/ciphers": "2.4.0"
+    "viem": "2.58.10",
+    "@shorproof/chain": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

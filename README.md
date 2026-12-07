@@ -17,10 +17,11 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 |---|---|---|
 | Q-Score: quantum exposure check for any wallet | `apps/site`, `packages/qscore` | ✅ live locally, reads Robinhood Chain mainnet |
 | Stock-token registry (205 tokens, verified on-chain via beacon) | `packages/chain` | ✅ `pnpm sync:stocks` |
-| Joinsplit circuit (2-in/2-out, depth 32) | `circuits/` | ✅ 7 tests; 13,567 gates |
-| ZK UltraHonk Solidity verifier | `contracts/` | ✅ verifies a real proof against testnet and mainnet EVM (~3.49M gas) |
-| X-Wing note sealing | `packages/sdk` | ✅ 7 tests |
-| Pool, relayer, indexer, swap, emergency layer, MCP server | — | 🔜 Phase 1–2 |
+| Joinsplit circuit (2-in/2-out, depth 32, partial notes) | `circuits/` | ✅ 10 tests; 14,220 gates; ~1 s to prove |
+| **Shielded Pool v0** (shield + private transfer/unshield) | `contracts/src/Pool.sol` | ✅ **live on testnet**: real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md)) |
+| Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
+| SDK: keys, notes, tree, witness builder, X-Wing note sealing | `packages/sdk` | ✅ 19 tests |
+| Relayer, indexer, web app, swap, emergency layer, MCP server | — | 🔜 Phase 1–2 |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).
 

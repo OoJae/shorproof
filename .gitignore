@@ -30,3 +30,6 @@ keystore/
 
 # local browser-automation artifacts
 .playwright-mcp/
+
+# per-run witnesses (contain spending keys)
+circuits/**/Prover_*.toml

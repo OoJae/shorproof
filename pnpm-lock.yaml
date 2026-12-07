@@ -109,6 +109,12 @@ importers:
       '@noble/post-quantum':
         specifier: 0.7.1
         version: 0.7.1
+      '@shorproof/chain':
+        specifier: workspace:*
+        version: link:../chain
+      viem:
+        specifier: 2.58.10
+        version: 2.58.10(typescript@5.9.3)
     devDependencies:
       '@types/node':
         specifier: 26.6.11
