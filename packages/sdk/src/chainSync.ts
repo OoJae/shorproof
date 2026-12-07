@@ -1,7 +1,8 @@
 /**
  * Sync a wallet straight from Pool events over any RPC, with no indexer.
  *
- * Reads EVERY `Shielded`, `Transacted` and `Swapped` log, so the RPC sees the same range queries from every
+ * Reads EVERY `Shielded`, `Transacted` and `Swapped` log (and, for Pool v3, `OrderPlaced` and
+ * `BatchSettled`), so the RPC sees the same range queries from every
  * wallet. Spent nullifiers come from the same logs, and there are no per-note `nullifierSpent`
  * calls that would tell the RPC which notes are yours. The rebuilt root must equal
  * `Pool.currentRoot()` at the synced block before anything is trusted.
@@ -11,6 +12,7 @@
  * can't be rolled back.
  */
 import type { PublicClient } from "viem";
+import { batchPoolAbi } from "./abi/batchPool";
 import { poolAbi } from "./abi/pool";
 import { hexToBytes, type Hex } from "./joinsplit";
 import type { LeafInput, NoteScanner, SwapLeafInfo } from "./scanner";
@@ -30,6 +32,8 @@ export interface ChainSyncOptions {
   minBlock?: bigint;
   /** Progress callback: blocks done out of total. */
   onProgress?: (done: bigint, total: bigint) => void;
+  /** Pool v3 (BatchPool): also read batch orders and settlements. */
+  batch?: boolean;
 }
 
 interface LeafBatch {
@@ -38,6 +42,8 @@ interface LeafBatch {
   first: number;
   leaves: LeafInput[];
   nullifiers: bigint[];
+  /** A priced settlement of this batch (the scanner records it even when no leaf is ours). */
+  priced?: bigint;
 }
 
 export class RpcBehindError extends Error {}
@@ -105,6 +111,57 @@ export async function syncFromChain(
         nullifiers: [r.nullifiers[0], r.nullifiers[1]],
       });
     }
+    if (opts.batch) {
+      const [placed, settled] = await Promise.all([
+        client.getContractEvents({ address: pool, abi: batchPoolAbi, eventName: "OrderPlaced", fromBlock: lo, toBlock: hi, strict: true }),
+        client.getContractEvents({ address: pool, abi: batchPoolAbi, eventName: "BatchSettled", fromBlock: lo, toBlock: hi, strict: true }),
+      ]);
+      for (const l of placed) {
+        const r = l.args.order;
+        batches.push({
+          block: l.blockNumber,
+          logIndex: l.logIndex,
+          first: Number(l.args.leafIndex),
+          leaves: [
+            {
+              cm: r.changeCommitment,
+              order: {
+                batchKey: BigInt(l.args.batchKey),
+                tokenA: BigInt(l.args.tokenA),
+                tokenB: BigInt(l.args.tokenB),
+                nullifiers: [r.nullifiers[0], r.nullifiers[1]],
+                changeHint: r.changeHint,
+                orderCommitment: r.orderCommitment,
+                orderHint: r.orderHint,
+                routeId: BigInt(r.routeId),
+                window: r.window,
+                slot: Number(r.slot),
+                ticket: r.ticket,
+              },
+            },
+          ],
+          nullifiers: [r.nullifiers[0], r.nullifiers[1]],
+        });
+      }
+      for (const l of settled) {
+        const r = l.args.settlement;
+        const batchKey = BigInt(l.args.batchKey);
+        const num = [r.num[0], r.num[1]] as const;
+        const den = [r.den[0], r.den[1]] as const;
+        const leaves: LeafInput[] = [];
+        r.outputs.forEach((cm, slot) => {
+          if (cm !== 0n) leaves.push({ cm, settle: { batchKey, slot, num, den } });
+        });
+        batches.push({
+          block: l.blockNumber,
+          logIndex: l.logIndex,
+          first: Number(l.args.firstLeafIndex),
+          leaves,
+          nullifiers: [],
+          priced: den[0] !== 0n || den[1] !== 0n ? batchKey : undefined,
+        });
+      }
+    }
     opts.onProgress?.(hi - start + 1n, latest - start + 1n);
   }
   batches.sort((a, b) => (a.block === b.block ? a.logIndex - b.logIndex : a.block < b.block ? -1 : 1));
@@ -112,6 +169,7 @@ export async function syncFromChain(
   for (const b of batches) {
     scanner.ingest(b.first, b.leaves); // throws on any gap: positions must be contiguous
     for (const nf of b.nullifiers) spent.add(nf);
+    if (b.priced !== undefined) scanner.markPriced(b.priced);
   }
 
   const root = await client.readContract({ address: pool, abi: poolAbi, functionName: "currentRoot", blockNumber: latest });

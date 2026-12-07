@@ -258,8 +258,25 @@ scripts/prove.sh order Prover-dave order-dave
 scripts/prove.sh batch Prover-refund batch-refund    # dave's cancel
 ```
 
+## Wallets (`packages/sdk/src/scanner.ts`)
+
+`NoteScanner` follows a wallet's orders from chain data alone:
+- **Placement.** An order's change leaf is ours if one spent nullifier is ours and the change opens with our `nk`, as for swaps. Then:
+  - `amount_in` and `min_out` come from the order hint;
+  - the side comes from the spent note's asset;
+  - the fee comes from conservation over the inputs we know. The order commitment must match, or the fee is left unknown.
+- **Settlement.** Each output at one of our slots is rebuilt as the one candidate the circuit allows, then kept if it reproduces the commitment:
+  - with a price, a fill at `floor(x·num/den)` if that meets the limit, else a refund of `x`;
+  - without a price, a refund of `x + fee`.
+- **State.** Each order is `open`, `filled`, `refunded` (priced, fee charged) or `cancelled` (unpriced, fee returned). `pricedBatches` lists batches whose one priced settlement has happened.
+- **Tickets.** Order tickets are recorded in `usedTickets` too, so agents skip them.
+
+An order that spent a note this wallet never saw (an agent's misbehaviour, see SWAP.md) still shows its change, fill or priced refund. Its fee stays unknown, so a cancel of it isn't recognised from chain data. The wallet that placed it keeps the opening anyway.
+
+`syncFromChain(..., { batch: true })` reads `OrderPlaced` and `BatchSettled` alongside the v2 events. Without it, a v3 pool's root doesn't match, so a wallet can't silently miss orders. Tests: `packages/sdk/test/batchScan.test.ts`, including the BatchPoolReal scenario person by person.
+
 ## Not built yet
 - Getting openings to the solver: the relayer's solver endpoint, with openings sealed with X-Wing.
-- Wallet and scanner support: `OrderPlaced` and `BatchSettled`, order tracking with `openOrderHint`, and finding outputs by rebuilding each candidate (fill, priced refund, or unpriced refund).
+- The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
 - An MCP tool for agents.
 - A deploy script for Pool v3 (registry slots `ORDER` and `BATCH`, `BatchHatch`, the v4 adapter with `roundTripFeeBps`), and a fork end-to-end test. Deploying needs a go-ahead.

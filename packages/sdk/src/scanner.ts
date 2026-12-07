@@ -11,11 +11,17 @@
  * spent nullifiers is its own, then rebuilds both notes: rho from nk and nullifiers[0], the
  * change value from the published hint, the output value from amountOut (docs/SWAP.md). Each
  * rebuilt note must reproduce its on-chain commitment, so bad swap data is ignored, not trusted.
+ *
+ * Batch orders (Pool v3, docs/BATCH.md) work the same way. An order's change leaf is opened like a
+ * swap's; the order itself (amount and limit) from its hint, its side from the spent note's asset
+ * and its fee from conservation. A settlement output at the order's slot is rebuilt as each
+ * candidate (fill at the batch ratio, priced refund, unpriced refund) and kept if one matches.
  */
 import { openNote, sealNote } from "./crypto/kem";
 import { FIELD_MODULUS } from "./crypto/poseidon2";
 import { bytesToHex, hexToBytes, type Hex } from "./joinsplit";
-import { MAX_VALUE, type Note, noteCommitment, nullifier } from "./notes";
+import { MAX_ORDER_AMOUNT, type OrderOpening, fillAmount, openOrderHint, orderCommitment } from "./batch";
+import { MAX_VALUE, type Note, noteCommitment, nullifier, partialCommitment, swapRho } from "./notes";
 import { recoverChangeValue, swapOutputs } from "./swap";
 import { MerkleTree } from "./tree";
 
@@ -80,12 +86,80 @@ export interface SwapLeafInfo {
   ticket: bigint;
 }
 
-/** One leaf: a ciphertext (shield, transfer) or swap data (swap outputs). */
+/** An OrderPlaced event's public data, attached to the order's change leaf. */
+export interface OrderLeafInfo {
+  batchKey: bigint;
+  tokenA: bigint;
+  tokenB: bigint;
+  nullifiers: readonly [bigint, bigint];
+  changeHint: bigint;
+  orderCommitment: bigint;
+  orderHint: bigint;
+  routeId: bigint;
+  window: bigint;
+  slot: number;
+  ticket: bigint;
+}
+
+/** A BatchSettled event's ratios, attached to each output leaf with the slot it settles. */
+export interface SettleLeafInfo {
+  batchKey: bigint;
+  slot: number;
+  num: readonly [bigint, bigint];
+  den: readonly [bigint, bigint];
+}
+
+/** One leaf: a ciphertext (shield, transfer), swap data (swap outputs), an order's change, or a settlement output. */
 export interface LeafInput {
   cm: bigint;
   ct?: Uint8Array;
   swap?: SwapLeafInfo;
+  order?: OrderLeafInfo;
+  settle?: SettleLeafInfo;
 }
+
+/**
+ * open: escrowed, not settled. filled: settled at the batch price. refunded: the batch's price
+ * missed the limit, amount returned, fee charged. cancelled: returned with its fee, by an
+ * unpriced settlement (a cancel or a take-back).
+ */
+export type OrderState = "open" | "filled" | "refunded" | "cancelled";
+
+/** One of our orders, rebuilt from chain data. */
+export interface OwnedOrder {
+  batchKey: bigint;
+  slot: number;
+  tokenA: bigint;
+  tokenB: bigint;
+  routeId: bigint;
+  window: bigint;
+  /** false: sells tokenA for tokenB. */
+  side: boolean;
+  amountIn: bigint;
+  minOut: bigint;
+  /**
+   * From conservation over the inputs we know. Null when an input was a note this wallet never
+   * saw: then fills and priced refunds are still found, but an unpriced refund (x + fee) is not.
+   */
+  fee: bigint | null;
+  outPartial: bigint;
+  /** rho of whatever the order settles into: P2(T_SWAP_RHO, nk, nf_0, 1) (BatchHatch needs it). */
+  outRho: bigint;
+  policyHash: bigint;
+  nf0: bigint;
+  commitment: bigint;
+  /** Position of the change leaf. */
+  changePosition: number;
+  state: OrderState;
+  /** The output note, once settled. */
+  output?: OwnedNote;
+}
+
+/** The opening a settlement or cancel needs, if the fee is known. */
+export const orderOpeningOf = (o: OwnedOrder): OrderOpening | null =>
+  o.fee === null ? null : { outPartial: o.outPartial, side: o.side, amountIn: o.amountIn, minOut: o.minOut, fee: o.fee };
+
+const orderKey = (batchKey: bigint, slot: number) => `${batchKey.toString(16)}:${slot}`;
 
 /** Incremental scanner: feed it leaves in order; it keeps the tree and the notes that are ours. */
 export class NoteScanner {
@@ -94,6 +168,7 @@ export class NoteScanner {
   readonly usedTickets = new Set<bigint>();
   private readonly mine: OwnedNote[] = [];
   private readonly byNullifier = new Map<bigint, OwnedNote>();
+  private readonly myOrders = new Map<string, OwnedOrder>();
   /** Set between a swap's change leaf and its output leaf (a page may end in between). */
   private pendingSwap: string | null = null;
 
@@ -106,14 +181,24 @@ export class NoteScanner {
    */
   ingest(from: number, leaves: readonly LeafInput[]): void {
     if (from !== this.tree.size) throw new Error(`leaf gap: have ${this.tree.size}, got page from ${from}`);
-    for (const { cm, ct, swap } of leaves) {
+    for (const { cm, ct, swap, order, settle } of leaves) {
+      if ([swap, order, settle].filter((x) => x !== undefined).length > 1) throw new Error(`leaf ${this.tree.size}: more than one kind`);
       const leg = this.swapLeg(swap);
+      if (order) checkOrderInfo(order, this.tree.size);
+      if (settle) checkSettleInfo(settle, this.tree.size);
       const position = this.tree.insert(cm);
       let note: Note | null = null;
+      let settled: { note: Note; order: OwnedOrder; state: OrderState } | null = null;
       if (swap && leg !== null) {
         this.usedTickets.add(swap.ticket);
         this.pendingSwap = leg === 0 ? swapKey(swap) : null;
         note = this.openSwapLeaf(swap, cm, leg);
+      } else if (order) {
+        this.usedTickets.add(order.ticket);
+        note = this.openOrderLeaf(order, cm, position);
+      } else if (settle) {
+        settled = this.openSettleLeaf(settle, cm);
+        note = settled?.note ?? null;
       } else if (ct && ct.length > 0) {
         note = tryOpen(this.keys.kemSecretKey, this.keys.npk, ct, cm);
       }
@@ -121,8 +206,103 @@ export class NoteScanner {
         const owned = { note, position, cm, nullifier: nullifier(this.keys.nk, cm, position) };
         this.mine.push(owned);
         this.byNullifier.set(owned.nullifier, owned);
+        if (settled) {
+          settled.order.state = settled.state;
+          settled.order.output = owned;
+        }
       }
     }
+  }
+
+  /**
+   * An order's change leaf. Ours if one spent nullifier is ours and the change opens with our nk;
+   * then the order is tracked from its hint, the spent note's asset (side) and conservation (fee).
+   */
+  private openOrderLeaf(o: OrderLeafInfo, cm: bigint, position: number): Note | null {
+    const in0 = this.byNullifier.get(o.nullifiers[0]);
+    const in1 = this.byNullifier.get(o.nullifiers[1]);
+    const input = in0 ?? in1;
+    if (!input) return null;
+    const assetIn = input.note.asset;
+    if (assetIn !== o.tokenA && assetIn !== o.tokenB) return null;
+    const side = assetIn === o.tokenB;
+    const nf0 = o.nullifiers[0];
+    const changeValue = recoverChangeValue(this.keys.nk, nf0, o.changeHint);
+    if (changeValue === null) return null;
+    const policy = input.note.policyHash;
+    const assetOut = side ? o.tokenA : o.tokenB;
+    const { change } = swapOutputs(this.keys, nf0, policy, assetIn, changeValue, assetOut, 0n);
+    if (noteCommitment(change) !== cm) return null;
+
+    const terms = openOrderHint(this.keys.nk, nf0, o.orderHint);
+    if (terms) {
+      const outRho = swapRho(this.keys.nk, nf0, 1);
+      const outPartial = partialCommitment(this.keys.npk, outRho, policy);
+      // Unknown inputs count as zero (padding); the commitment decides whether that was right.
+      const fee = (in0?.note.value ?? 0n) + (in1?.note.value ?? 0n) - changeValue - terms.amountIn;
+      const opening: OrderOpening = { outPartial, side, amountIn: terms.amountIn, minOut: terms.minOut, fee };
+      const feeKnown = fee >= 0n && fee < MAX_ORDER_AMOUNT && orderCommitment(opening) === o.orderCommitment;
+      this.myOrders.set(orderKey(o.batchKey, o.slot), {
+        batchKey: o.batchKey,
+        slot: o.slot,
+        tokenA: o.tokenA,
+        tokenB: o.tokenB,
+        routeId: o.routeId,
+        window: o.window,
+        side,
+        amountIn: terms.amountIn,
+        minOut: terms.minOut,
+        fee: feeKnown ? fee : null,
+        outPartial,
+        outRho,
+        policyHash: policy,
+        nf0,
+        commitment: o.orderCommitment,
+        changePosition: position,
+        state: "open",
+      });
+    }
+    return change;
+  }
+
+  /** A settlement output at one of our orders' slots: whichever candidate reproduces `cm`. */
+  private openSettleLeaf(s: SettleLeafInfo, cm: bigint): { note: Note; order: OwnedOrder; state: OrderState } | null {
+    const o = this.myOrders.get(orderKey(s.batchKey, s.slot));
+    if (!o || o.state !== "open") return null;
+    const k = o.side ? 1 : 0;
+    const [tokenIn, tokenOut] = o.side ? [o.tokenB, o.tokenA] : [o.tokenA, o.tokenB];
+    const num = s.num[k]!;
+    const den = s.den[k]!;
+    const candidates: { asset: bigint; value: bigint; state: OrderState }[] = [];
+    if (den !== 0n) {
+      const q = fillAmount(o.amountIn, num, den);
+      if (q >= o.minOut && q > 0n && q <= MAX_VALUE) candidates.push({ asset: tokenOut, value: q, state: "filled" });
+      else candidates.push({ asset: tokenIn, value: o.amountIn, state: "refunded" });
+    } else if (o.fee !== null) {
+      candidates.push({ asset: tokenIn, value: o.amountIn + o.fee, state: "cancelled" });
+    }
+    for (const c of candidates) {
+      const note: Note = { npk: this.keys.npk, asset: c.asset, value: c.value, rho: o.outRho, policyHash: o.policyHash };
+      if (noteCommitment(note) === cm) return { note, order: o, state: c.state };
+    }
+    return null;
+  }
+
+  /** Batches whose one priced settlement has happened: open orders there can only be taken back. */
+  readonly pricedBatches = new Set<bigint>();
+
+  markPriced(batchKey: bigint): void {
+    this.pricedBatches.add(batchKey);
+  }
+
+  /** Every order of ours seen so far, in placement order. */
+  orders(): readonly OwnedOrder[] {
+    return [...this.myOrders.values()];
+  }
+
+  /** Orders still in escrow. */
+  openOrders(): OwnedOrder[] {
+    return this.orders().filter((o) => o.state === "open");
   }
 
   /**
@@ -191,6 +371,46 @@ function checkSwapInfo(sw: SwapLeafInfo, at: number): void {
   if (!ok) throw new Error(`leaf ${at}: swap data out of range (not from the Pool)`);
 }
 
+/** Throws unless `o` is something BatchPool's OrderPlaced event can carry. */
+function checkOrderInfo(o: OrderLeafInfo, at: number): void {
+  const field = (x: bigint) => x >= 0n && x < FIELD_MODULUS;
+  const ok =
+    field(o.nullifiers[0]) &&
+    field(o.nullifiers[1]) &&
+    field(o.changeHint) &&
+    field(o.orderCommitment) &&
+    o.orderCommitment !== 0n &&
+    field(o.orderHint) &&
+    field(o.ticket) &&
+    o.batchKey >= 0n &&
+    o.batchKey < UINT256_LIMIT &&
+    o.routeId >= 0n &&
+    o.routeId < UINT256_LIMIT &&
+    o.tokenA >= 0n &&
+    o.tokenA < o.tokenB &&
+    o.tokenB < ADDRESS_LIMIT &&
+    o.window >= 0n &&
+    o.window < 1n << 64n &&
+    Number.isInteger(o.slot) &&
+    o.slot >= 0 &&
+    o.slot < 16;
+  if (!ok) throw new Error(`leaf ${at}: order data out of range (not from the Pool)`);
+}
+
+/** Throws unless `s` is something BatchPool's BatchSettled event can carry. */
+function checkSettleInfo(s: SettleLeafInfo, at: number): void {
+  const ratio = (x: bigint) => x >= 0n && x < UINT256_LIMIT;
+  const ok =
+    s.batchKey >= 0n &&
+    s.batchKey < UINT256_LIMIT &&
+    Number.isInteger(s.slot) &&
+    s.slot >= 0 &&
+    s.slot < 16 &&
+    s.num.every(ratio) &&
+    s.den.every(ratio);
+  if (!ok) throw new Error(`leaf ${at}: settlement data out of range (not from the Pool)`);
+}
+
 const swapKey = (sw: SwapLeafInfo): string =>
   [sw.nullifiers[0], sw.nullifiers[1], sw.changeHint, sw.assetIn, sw.assetOut, sw.amountIn, sw.amountOut, sw.fee, sw.ticket].join(",");
 
@@ -229,10 +449,41 @@ export interface SwapLeafWire {
   ticket: Hex;
 }
 
+/** OrderLeafInfo on the wire. */
+export interface OrderLeafWire {
+  batchKey: Hex;
+  tokenA: Hex;
+  tokenB: Hex;
+  nullifiers: [Hex, Hex];
+  changeHint: Hex;
+  orderCommitment: Hex;
+  orderHint: Hex;
+  routeId: Hex;
+  window: string;
+  slot: number;
+  ticket: Hex;
+}
+
+/** SettleLeafInfo on the wire. */
+export interface SettleLeafWire {
+  batchKey: Hex;
+  slot: number;
+  num: [string, string];
+  den: [string, string];
+}
+
+export interface LeafWire {
+  cm: Hex;
+  ct: Hex;
+  swap?: SwapLeafWire;
+  order?: OrderLeafWire;
+  settle?: SettleLeafWire;
+}
+
 export interface LeavesPage {
   from: number;
-  /** `ct` is "0x" for swap leaves, which carry `swap` instead. */
-  leaves: { cm: Hex; ct: Hex; swap?: SwapLeafWire }[];
+  /** `ct` is "0x" for swap, order and settlement leaves, which carry their event data instead. */
+  leaves: LeafWire[];
   next: number | null;
 }
 
@@ -260,6 +511,59 @@ export const swapFromWire = (w: SwapLeafWire): SwapLeafInfo => ({
   fee: BigInt(w.fee),
   ticket: BigInt(w.ticket),
 });
+
+const hx = (x: bigint) => `0x${x.toString(16)}` as Hex;
+
+export const orderToWire = (o: OrderLeafInfo): OrderLeafWire => ({
+  batchKey: hx(o.batchKey),
+  tokenA: hx(o.tokenA),
+  tokenB: hx(o.tokenB),
+  nullifiers: [hx(o.nullifiers[0]), hx(o.nullifiers[1])],
+  changeHint: hx(o.changeHint),
+  orderCommitment: hx(o.orderCommitment),
+  orderHint: hx(o.orderHint),
+  routeId: hx(o.routeId),
+  window: o.window.toString(),
+  slot: o.slot,
+  ticket: hx(o.ticket),
+});
+
+export const orderFromWire = (w: OrderLeafWire): OrderLeafInfo => ({
+  batchKey: BigInt(w.batchKey),
+  tokenA: BigInt(w.tokenA),
+  tokenB: BigInt(w.tokenB),
+  nullifiers: [BigInt(w.nullifiers[0]), BigInt(w.nullifiers[1])],
+  changeHint: BigInt(w.changeHint),
+  orderCommitment: BigInt(w.orderCommitment),
+  orderHint: BigInt(w.orderHint),
+  routeId: BigInt(w.routeId),
+  window: BigInt(w.window),
+  slot: w.slot,
+  ticket: BigInt(w.ticket),
+});
+
+export const settleToWire = (s: SettleLeafInfo): SettleLeafWire => ({
+  batchKey: hx(s.batchKey),
+  slot: s.slot,
+  num: [s.num[0].toString(), s.num[1].toString()],
+  den: [s.den[0].toString(), s.den[1].toString()],
+});
+
+export const settleFromWire = (w: SettleLeafWire): SettleLeafInfo => ({
+  batchKey: BigInt(w.batchKey),
+  slot: w.slot,
+  num: [BigInt(w.num[0]), BigInt(w.num[1])],
+  den: [BigInt(w.den[0]), BigInt(w.den[1])],
+});
+
+/** One wire leaf as the scanner takes it. */
+export function leafFromWire(l: LeafWire): LeafInput {
+  const cm = BigInt(l.cm);
+  if (l.swap) return { cm, swap: swapFromWire(l.swap) };
+  if (l.order) return { cm, order: orderFromWire(l.order) };
+  if (l.settle) return { cm, settle: settleFromWire(l.settle) };
+  return { cm, ct: hexToBytes(l.ct) };
+}
 
 export interface NullifiersPage {
   from: number;
@@ -302,10 +606,7 @@ export async function syncFromIndexer(
   for (let from: number | null = scanner.tree.size; from != null && from < info.leafCount; ) {
     const limit = Math.min(INDEXER_LIMITS.leavesPerPage, info.leafCount - from);
     const page: LeavesPage = await getJson<LeavesPage>(`${root}/leaves?from=${from}&limit=${limit}`);
-    scanner.ingest(
-      page.from,
-      page.leaves.map((l) => (l.swap ? { cm: BigInt(l.cm), swap: swapFromWire(l.swap) } : { cm: BigInt(l.cm), ct: hexToBytes(l.ct) })),
-    );
+    scanner.ingest(page.from, page.leaves.map(leafFromWire));
     from = page.leaves.length ? page.next : null;
   }
   let seen = nullifiersFrom;
