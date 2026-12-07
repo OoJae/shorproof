@@ -6,3 +6,6 @@ export * from "./joinsplit";
 export * from "./abi/pool";
 export * from "./relayer";
 export * from "./scanner";
+export * from "./account";
+export * from "./vault";
+export * from "./chainSync";

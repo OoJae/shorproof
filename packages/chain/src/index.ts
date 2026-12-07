@@ -4,6 +4,7 @@ import type { Address } from "viem";
 export * from "./networks";
 export * from "./abis";
 export * from "./feeds";
+export * from "./deployments";
 
 export interface StockToken {
   symbol: string;

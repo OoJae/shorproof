@@ -14,14 +14,17 @@
     "fixture:joinsplit": "tsx scripts/make-joinsplit-fixture.ts",
     "e2e:testnet": "tsx scripts/e2e-testnet.ts",
     "gen:abi": "tsx scripts/gen-abi.ts",
-    "balance:testnet": "tsx scripts/balance-testnet.ts"
+    "balance:testnet": "tsx scripts/balance-testnet.ts",
+    "shield:to": "tsx scripts/shield-to.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",
     "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.7.1",
-    "viem": "2.58.10",
-    "@shorproof/chain": "workspace:*"
+    "@scure/base": "2.4.0",
+    "@scure/bip39": "2.4.0",
+    "@shorproof/chain": "workspace:*",
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
