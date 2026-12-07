@@ -10,7 +10,7 @@ A swap spends up to two notes of `asset_in`, swaps `amount_in` through a Uniswap
 - a **change note** in `asset_in`, which the circuit completes;
 - an **output note** in `asset_out`, whose private half (`partial`) is in the proof and which the contract completes on-chain with the real `amount_out`, exactly like a deposit.
 
-Public: the two nullifiers, both commitments, `asset_in`, `asset_out`, `amount_in`, `amount_out`, the minimum output, the relayer fee and the route. Hidden: who swapped, the notes spent, the change amount, and every other note of the owner. Like every AMM trade, the size and direction are public. Batch auctions (Phase 3) are the way to hide those too.
+Public: the two nullifiers, both commitments, `asset_in`, `asset_out`, `amount_in`, `amount_out`, the minimum output, the relayer fee and the route. Hidden: who swapped, the notes spent, the change amount, and every other note of the owner. Like every AMM trade, the size and direction are public. Batch orders (Pool v3, [BATCH.md](BATCH.md)) hide each order's size and side; only per-side totals of a batch are public.
 
 ### Public inputs (`circuits/swap`)
 
