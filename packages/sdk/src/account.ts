@@ -3,13 +3,24 @@
  *
  *   entropy  = 256 random bits, shown to the user as a 24-word BIP-39 phrase
  *   chain    = the chain id as 8 bytes, big-endian (46630 testnet, 4663 mainnet)
- *   sk       = SHAKE256("shorproof/v1/spend-key" || chain || entropy, 64 bytes) mod p
- *   kemSeed  = SHAKE256("shorproof/v1/xwing-seed" || chain || entropy, 32 bytes)
+ *   pool     = the pool contract address, 20 bytes
+ *
+ * Keys are per (chain, pool):
+ *   sk       = SHAKE256("shorproof/v2/spend-key"  || chain || pool || entropy, 64 bytes) mod p
+ *   kemSeed  = SHAKE256("shorproof/v2/xwing-seed" || chain || pool || entropy, 32 bytes)
+ * Agent i (a policy sub-account, docs/SWAP.md) under the same scope:
+ *   sk_A     = SHAKE256("shorproof/v2/agent-spend-key"  || chain || pool || i (4 bytes) || entropy, 64 bytes) mod p
+ *   kemSeed_A= SHAKE256("shorproof/v2/agent-xwing-seed" || chain || pool || i (4 bytes) || entropy, 32 bytes)
  *   auth, nk, npk from sk (notes.ts) · X-Wing keypair from kemSeed (crypto/kem.ts)
  *
- * The chain id keeps one phrase's testnet and mainnet keys unrelated. A hatch claim
- * (contracts/src/emergency/Hatch.sol) publishes sk, so a claim on one chain must not expose
- * the keys of another. It also stops a testnet address from being linkable to the mainnet one.
+ * A hatch claim (contracts/src/emergency/Hatch.sol) publishes sk. Binding the chain id and the
+ * pool address means a claim in one pool exposes nothing that spends or links notes in any other
+ * pool or on the other network, and addresses in different pools can't be linked to each other.
+ *
+ * Pool v1 (testnet only) predates this and uses the legacy per-chain derivation:
+ *   sk       = SHAKE256("shorproof/v1/spend-key"  || chain || entropy, 64 bytes) mod p
+ *   kemSeed  = SHAKE256("shorproof/v1/xwing-seed" || chain || entropy, 32 bytes)
+ * Passing a bare network name selects it. Mainnet refuses it: every mainnet key is per pool.
  *
  * The phrase is used as raw entropy, NOT through BIP-39's PBKDF2 seed and NOT through BIP-32,
  * and every output is domain-tagged. So the same 24 words imported into an Ethereum wallet give
@@ -37,8 +48,25 @@ export const PHRASE_WORDS = 24;
 export type AddressNetwork = "testnet" | "mainnet";
 export const NETWORK_CHAIN_ID: Record<AddressNetwork, number> = { testnet: 46630, mainnet: 4663 };
 
-const TAG_SPEND = utf8ToBytes("shorproof/v1/spend-key");
-const TAG_KEM = utf8ToBytes("shorproof/v1/xwing-seed");
+const TAG_SPEND_V1 = utf8ToBytes("shorproof/v1/spend-key");
+const TAG_KEM_V1 = utf8ToBytes("shorproof/v1/xwing-seed");
+const TAG_SPEND = utf8ToBytes("shorproof/v2/spend-key");
+const TAG_KEM = utf8ToBytes("shorproof/v2/xwing-seed");
+const TAG_AGENT_SPEND = utf8ToBytes("shorproof/v2/agent-spend-key");
+const TAG_AGENT_KEM = utf8ToBytes("shorproof/v2/agent-xwing-seed");
+
+/**
+ * Where a set of keys is valid: one pool on one network. A bare network name is the legacy
+ * Pool v1 scope (testnet only).
+ */
+export interface KeyScope {
+  network: AddressNetwork;
+  pool: `0x${string}`;
+}
+export type AccountScope = AddressNetwork | KeyScope;
+
+/** The highest agent index (agent indices are 4 bytes). */
+export const MAX_AGENT_INDEX = 0xffffffff;
 
 export interface Account {
   spend: SpendingKeys;
@@ -77,56 +105,114 @@ function chainIdBytes(network: AddressNetwork): Uint8Array {
   return out;
 }
 
-/** The account for `network`. The same entropy gives unrelated keys on each network. */
-export function accountFromEntropy(entropy: Uint8Array, network: AddressNetwork): Account {
+/** The pool address as 20 bytes. Case-insensitive; the zero address is refused. */
+function poolBytes(pool: string): Uint8Array {
+  if (typeof pool !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(pool)) throw new Error("pool must be a 20-byte hex address");
+  const b = hexToBytes(pool.toLowerCase());
+  if (b.every((x) => x === 0)) throw new Error("pool must not be the zero address");
+  return b;
+}
+
+const isLegacy = (scope: AccountScope): scope is AddressNetwork => typeof scope === "string";
+const networkOf = (scope: AccountScope): AddressNetwork => (isLegacy(scope) ? scope : scope.network);
+
+/** chain || pool, or chain alone for the legacy scope. */
+function scopeBytes(scope: AccountScope): Uint8Array {
+  if (isLegacy(scope)) {
+    if (scope === "mainnet") throw new Error("mainnet keys are per pool: pass { network, pool }");
+    return chainIdBytes(scope);
+  }
+  return concatBytes(chainIdBytes(scope.network), poolBytes(scope.pool));
+}
+
+function deriveAccount(spendTag: Uint8Array, kemTag: Uint8Array, prefix: Uint8Array, entropy: Uint8Array): Account {
   if (entropy.length !== ENTROPY_BYTES) throw new Error(`entropy must be ${ENTROPY_BYTES} bytes`);
-  const chain = chainIdBytes(network);
   // 512 bits reduced mod p: the bias is below 2^-250.
-  const sk = BigInt(bytesToHex(shake256(concatBytes(TAG_SPEND, chain, entropy), { dkLen: 64 }))) % FIELD_MODULUS;
+  const sk = BigInt(bytesToHex(shake256(concatBytes(spendTag, prefix, entropy), { dkLen: 64 }))) % FIELD_MODULUS;
   if (sk === 0n) throw new Error("degenerate spend key"); // probability ~2^-254
   return {
     spend: deriveKeys(sk),
-    kem: kemKeyPairFromSeed(shake256(concatBytes(TAG_KEM, chain, entropy), { dkLen: 32 })),
+    kem: kemKeyPairFromSeed(shake256(concatBytes(kemTag, prefix, entropy), { dkLen: 32 })),
   };
 }
 
-export const accountFromPhrase = (phrase: string, network: AddressNetwork): Account =>
-  accountFromEntropy(phraseToEntropy(phrase), network);
+/**
+ * The account for one pool on one network (`{ network, pool }`), or the legacy Pool v1 account
+ * for a bare `"testnet"`. The same entropy gives unrelated keys in every scope.
+ */
+export function accountFromEntropy(entropy: Uint8Array, scope: AccountScope): Account {
+  const prefix = scopeBytes(scope);
+  return isLegacy(scope)
+    ? deriveAccount(TAG_SPEND_V1, TAG_KEM_V1, prefix, entropy)
+    : deriveAccount(TAG_SPEND, TAG_KEM, prefix, entropy);
+}
+
+/**
+ * Agent `index`'s keys under `scope`: the key a policy sub-account's notes belong to. The owner
+ * derives them from the phrase (to fund, watch and revoke the agent) and hands only these to the
+ * agent. Unrelated to the owner's own keys and to every other agent index.
+ */
+export function agentAccountFromEntropy(entropy: Uint8Array, scope: KeyScope, index: number): Account {
+  if (isLegacy(scope)) throw new Error("agent keys need a pool: pass { network, pool }");
+  if (!Number.isInteger(index) || index < 0 || index > MAX_AGENT_INDEX) throw new Error("agent index must be a u32");
+  const i = new Uint8Array(4);
+  new DataView(i.buffer).setUint32(0, index);
+  return deriveAccount(TAG_AGENT_SPEND, TAG_AGENT_KEM, concatBytes(scopeBytes(scope), i), entropy);
+}
+
+export const accountFromPhrase = (phrase: string, scope: AccountScope): Account =>
+  accountFromEntropy(phraseToEntropy(phrase), scope);
+
+export const agentAccountFromPhrase = (phrase: string, scope: KeyScope, index: number): Account =>
+  agentAccountFromEntropy(phraseToEntropy(phrase), scope, index);
 
 // ------------------------------------------------------------------ addresses
 
 /**
  * What a sender needs to pay you privately: `npk` goes into the note commitment, and the X-Wing
- * public key seals the note's opening so only you can find it.
+ * public key seals the note's opening so only you can find it. `pool` is the pool the keys belong
+ * to (absent for a legacy Pool v1 address).
  */
 export interface ShorproofAddress {
   npk: bigint;
   kemPublicKey: Uint8Array;
+  pool?: `0x${string}`;
 }
 
 const HRP: Record<AddressNetwork, string> = { testnet: "tshor", mainnet: "shor" };
-const ADDRESS_VERSION = 1;
-const ADDRESS_PAYLOAD_BYTES = 1 + 32 + XWING_PUBLIC_KEY_BYTES;
+/** v1: no pool (legacy Pool v1, testnet). v2: carries the pool address. */
+const ADDRESS_V1 = 1;
+const ADDRESS_V2 = 2;
+const ADDRESS_V1_BYTES = 1 + 32 + XWING_PUBLIC_KEY_BYTES;
+const ADDRESS_V2_BYTES = 1 + 20 + 32 + XWING_PUBLIC_KEY_BYTES;
 
 export const addressOf = (a: Account): ShorproofAddress => ({ npk: a.spend.npk, kemPublicKey: a.kem.publicKey });
 
 /**
  * bech32m with a network prefix (`tshor1…` on testnet, `shor1…` on mainnet), so a testnet
- * address can't be pasted into a mainnet send. It is long (about 2,000 characters) because it
- * carries a post-quantum public key; short handles come later through an on-chain registry.
+ * address can't be pasted into a mainnet send. A pool scope gives a v2 address that names its
+ * pool, so a wallet refuses to pay it into a different pool (where the recipient's keys differ
+ * and the note would never be found). It is long (about 2,000 characters) because it carries a
+ * post-quantum public key; short handles come later through an on-chain registry.
  */
-export function encodeAddress(a: ShorproofAddress, network: AddressNetwork): string {
+export function encodeAddress(a: ShorproofAddress, scope: AccountScope): string {
   if (a.kemPublicKey.length !== XWING_PUBLIC_KEY_BYTES) throw new Error("bad X-Wing public key length");
   if (a.npk <= 0n || a.npk >= FIELD_MODULUS) throw new Error("npk out of field");
-  const payload = concatBytes(
-    Uint8Array.of(ADDRESS_VERSION),
-    hexToBytes(a.npk.toString(16).padStart(64, "0")),
-    a.kemPublicKey,
-  );
-  return bech32m.encode(HRP[network], bech32m.toWords(payload), false);
+  scopeBytes(scope); // validates the pool; refuses a legacy mainnet scope
+  const npk = hexToBytes(a.npk.toString(16).padStart(64, "0"));
+  const payload = isLegacy(scope)
+    ? concatBytes(Uint8Array.of(ADDRESS_V1), npk, a.kemPublicKey)
+    : concatBytes(Uint8Array.of(ADDRESS_V2), poolBytes(scope.pool), npk, a.kemPublicKey);
+  return bech32m.encode(HRP[networkOf(scope)], bech32m.toWords(payload), false);
 }
 
-export function decodeAddress(s: string, network: AddressNetwork): ShorproofAddress {
+/**
+ * Decodes an address for paying into `scope`. Refuses an address of the other network, of a
+ * different pool, or of the other address version (a legacy address can't receive in a v2 pool,
+ * and the other way round, because the keys differ).
+ */
+export function decodeAddress(s: string, scope: AccountScope): ShorproofAddress {
+  const network = networkOf(scope);
   const str = s.trim().toLowerCase().replace(/\s+/g, "");
   let decoded;
   try {
@@ -139,10 +225,23 @@ export function decodeAddress(s: string, network: AddressNetwork): ShorproofAddr
     throw new Error(other ? `that is a ${network === "testnet" ? "mainnet" : "testnet"} address` : "not a Shorproof address");
   }
   const payload = bech32m.fromWords(decoded.words);
-  if (payload.length !== ADDRESS_PAYLOAD_BYTES || payload[0] !== ADDRESS_VERSION) throw new Error("unsupported address version");
-  const npk = BigInt(bytesToHex(payload.subarray(1, 33)));
+  const version = payload[0];
+  let pool: `0x${string}` | undefined;
+  let rest: Uint8Array;
+  if (version === ADDRESS_V1 && payload.length === ADDRESS_V1_BYTES) {
+    if (!isLegacy(scope)) throw new Error("that address is for Pool v1; ask the recipient for an address in this pool");
+    rest = payload.subarray(1);
+  } else if (version === ADDRESS_V2 && payload.length === ADDRESS_V2_BYTES) {
+    pool = bytesToHex(payload.subarray(1, 21)) as `0x${string}`;
+    if (isLegacy(scope)) throw new Error("that address is for a newer pool, not Pool v1");
+    if (pool !== bytesToHex(poolBytes(scope.pool))) throw new Error("that address is for a different pool");
+    rest = payload.subarray(21);
+  } else {
+    throw new Error("unsupported address version");
+  }
+  const npk = BigInt(bytesToHex(rest.subarray(0, 32)));
   if (npk === 0n || npk >= FIELD_MODULUS) throw new Error("address has an invalid note key");
-  return { npk, kemPublicKey: payload.slice(33) };
+  return pool ? { npk, kemPublicKey: rest.slice(32), pool } : { npk, kemPublicKey: rest.slice(32) };
 }
 
 /** Short, human-checkable form for display: prefix, first and last characters. */

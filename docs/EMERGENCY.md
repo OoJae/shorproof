@@ -112,11 +112,11 @@ These properties are fuzzed in `contracts/test/EmergencyInvariants.t.sol` (`inva
 ## What a hatch claim reveals
 A reveal publishes `sk`. That is more than one note:
 - **History linkage.** `nk = P2(T_NK, sk)` becomes public. For every leaf, anyone can compute `P2(T_NF, nk, cm, pos)` and match it against the spent nullifiers, which links every note this key ever spent in the pool, and therefore the transactions that spent them. (Unspent notes and encrypted outputs stay private as long as the X-Wing seed is independent of `sk`, as the SDK does today.)
-- **Spending authority elsewhere.** `sk` spends the same phrase's notes in **every** Shorproof pool on the same chain. After a reveal in one pool, anyone can drain that phrase's notes from another live pool, or commit for them first in another pool's hatch. The SDK binds key derivation to the chain id, so testnet and mainnet keys differ, but pools on the same chain share keys.
+- **Spending authority elsewhere.** From Pool v2 on, the SDK derives keys per (chain, pool), so a revealed `sk` spends nothing in any other pool or on the other network (see "Keys" in [ARCHITECTURE.md](ARCHITECTURE.md)). Pool v1 (testnet only) uses the older per-chain keys, so a v1 reveal would expose that phrase's notes in any other pool using the legacy derivation; the SDK only uses it for v1. This is a wallet rule, not something the contracts can enforce: a wallet that reused one `sk` across pools would bring the risk back.
 - **Wallet rules:**
   - Commit for **all** notes of a phrase before revealing **any** of them.
-  - Before revealing, move the phrase's notes out of every other Shorproof pool on the same chain, and stop using the phrase afterwards.
-- **Pre-mainnet TODO:** bind a pool-specific claim key into `npk` in the circuit, so a hatch reveal discloses a key that is useless anywhere else.
+  - With per-pool keys there is nothing to move out of other pools first. For Pool v1's legacy keys, move the phrase's notes out of every other pool that uses them before revealing.
+- **Done (SDK, 2026-12-07):** keys are per pool, so a hatch reveal discloses a key that is useless anywhere else. The circuit-level alternative (a pool-specific claim key inside `npk`) wasn't needed.
 
 ## Canaries (Shor Bounty)
 - **Funding:** anyone can fund the pot by sending ETH to the contract. Funding is refused once both canaries have paid.

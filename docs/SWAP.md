@@ -37,7 +37,7 @@ Public: the two nullifiers, both commitments, `asset_in`, `asset_out`, `amount_i
 - If `policy_hash ≠ 0`, the policy below holds.
 
 ### Finding swap outputs without ciphertexts
-The change and output notes use `rho = P2(T_SWAP_RHO, rk, nf_0, i)`, where `rk` is a rho key derived from the recovery phrase (never from `sk`). A wallet replaying the chain in order already knows its notes and their nullifiers. When a `Swapped` event spends one of its nullifiers, it knows the inputs, so it recomputes the change value, reads `amount_out` from the event and derives both rhos. Restoring from the phrase works the same way. No ciphertext is published, so nothing about a swap is left for a quantum adversary to decrypt later.
+The change and output notes use `rho = P2(T_SWAP_RHO, nk, nf_0, i)`. `nk` is secret until a hatch claim, and `nf_0` is unique, so the rhos are unpredictable to everyone else and never repeat. (After a hatch claim publishes `sk`, `nk` is public anyway and already links every spend, so a separate rho key would protect nothing.) A wallet replaying the chain in order already knows its notes and their nullifiers. When a `Swapped` event spends one of its nullifiers, it knows the inputs, so it recomputes the change value, reads `amount_out` from the event and derives both rhos. Restoring from the phrase works the same way. No ciphertext is published, so nothing about a swap is left for a quantum adversary to decrypt later.
 
 ## Agent sub-accounts (policy notes)
 
@@ -75,11 +75,11 @@ Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their 
 
 ## Keys
 
-Per (chain, pool) and derived from the recovery-phrase entropy (none from `sk`, because a hatch claim publishes `sk`):
-- `sk` (spend key), `kemSeed` (X-Wing), `rk` (swap rho key);
-- agent `i`: `sk_A`, `kemSeed_A`, `rk_A`.
+Per (chain, pool) and derived from the recovery-phrase entropy (none from `sk`, because a hatch claim publishes `sk`), in `packages/sdk/src/account.ts`:
+- the owner: `sk` (spend key) and `kemSeed` (X-Wing);
+- agent `i` (a u32): `sk_A` and `kemSeed_A`. The owner derives them from the phrase to fund, watch and revoke the agent, and hands only these two to the agent.
 
-Including the pool address means a hatch claim in one pool reveals nothing that spends in another. This closes the pre-mainnet item in [EMERGENCY.md](EMERGENCY.md). The cost is that addresses are per pool, so a new pool gives users new addresses.
+Including the pool address means a hatch claim in one pool reveals nothing that spends in another. This closes the pre-mainnet item in [EMERGENCY.md](EMERGENCY.md). The cost is that addresses are per pool, so a new pool gives users new addresses. Addresses now carry the pool (address version 2), and wallets refuse to pay an address into a different pool.
 
 ## Migration from v1
 v1 notes are withdrawn from v1 (through the relayer, to a fresh address) and deposited into v2. The deposit is public, so the amounts can be matched. Splitting into round amounts and waiting helps. On testnet it doesn't matter. Before mainnet, the only pool should be the one launched.
