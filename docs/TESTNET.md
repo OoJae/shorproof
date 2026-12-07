@@ -26,8 +26,27 @@ The wallet rebuilds the tree from `Shielded`/`Transacted` events, finds its note
 
 **Cost at today's mainnet gas (~0.02 gwei, ETH ≈ $1,430):** a shield ≈ 1.0M gas ≈ $0.03. A private transfer or unshield ≈ 4.6M gas ≈ $0.13. Verification is ~3.5M of that; the Poseidon2 tree update (2 leaves + root) is ~0.9M.
 
+## Relayed run: the deposit wallet never touches the spend
+`services/relayer` (testnet), relayer `0x047747aC2b18D5Cf15Bf19aeFcE5FBAa9918030a`. Run it with `pnpm --filter @shorproof/relayer start`, then `E2E_RELAYER_URL=http://localhost:8787 pnpm --filter @shorproof/sdk e2e:testnet`.
+
+| Step | Tx | Sender | Notes |
+|---|---|---|---|
+| Shield 1 TSLA | [0x323c0e66…](https://explorer.testnet.chain.robinhood.com/tx/0x323c0e66c364722115df15b3b837c87bc5a0fcc7483395c4f524f65207c599af) | deposit wallet | Public, like any deposit |
+| Unshield 0.4 to a brand-new address | [0x666f3a55…](https://explorer.testnet.chain.robinhood.com/tx/0x666f3a55a43989c13613284807aa458df9b2cae563359967766a1ace90b8088f) | **relayer** | Fee 0.001 TSLA, bound into the proof |
+| Spend the private change note | [0x800a23dd…](https://explorer.testnet.chain.robinhood.com/tx/0x800a23dd25efd676d16ed82c566c62e1a78f6e4a4e1f6008c6d912ebf76b8a07) | **relayer** | Fee 0.001 TSLA |
+
+**What the relayer does:**
+- checks its fee policy;
+- **simulates the exact `transact` call** before spending gas, so a bad proof is rejected with `simulation reverted: <error>`;
+- sends transactions one at a time from its own key;
+- logs only transaction hashes, never IPs, bodies, recipients or nullifiers.
+
+**Remaining linkability:**
+- **Small pool, few users.** Today's anonymity set is tiny, and timing and amounts can still correlate a deposit with a withdrawal. This improves only with more users.
+- **The fee is paid in the withdrawn token.** That's fine now, but the relayer then has to sell stock tokens to cover its ETH gas.
+
 ## What v0 does NOT do yet (be honest about this in public)
-- **No relayer.** In the run above the same EOA shielded and unshielded, so those two actions are linkable on-chain. Real unlinkability needs the relayer service (Phase 1): a third party submits the proof and is paid the `fee` bound into it.
+- **The relayer is a single local service.** It isn't deployed as a public endpoint yet.
 - **No emergency layer.** There's no guardian pause, canaries, hatch or withdrawal rate limits yet; deposits are limited only by the per-asset cap.
 - **Verifier is immutable in v0.** `VerifierRegistry` with its ≥14-day timelock comes later. Upgrading today means deploying a new Pool.
 - **Issuer controls apply.** The Stock token's pause, blocklist and `adminBurn` can freeze or burn pool-held tokens (`docs/spikes/PHASE0.md` §5).

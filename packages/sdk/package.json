@@ -12,7 +12,8 @@
     "spike:xwing": "tsx spikes/xwing.ts",
     "gen:solidity": "tsx scripts/gen-solidity.ts",
     "fixture:joinsplit": "tsx scripts/make-joinsplit-fixture.ts",
-    "e2e:testnet": "tsx scripts/e2e-testnet.ts"
+    "e2e:testnet": "tsx scripts/e2e-testnet.ts",
+    "gen:abi": "tsx scripts/gen-abi.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

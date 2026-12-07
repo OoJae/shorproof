@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Abi, type Address, createPublicClient, createWalletClient, erc20Abi, http } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { robinhoodTestnet } from "@shorproof/chain";
 import {
   MerkleTree,
@@ -36,6 +36,10 @@ import {
   randomField,
   sealNote,
   type Hex,
+  type RelayTransaction,
+  getRelayerInfo,
+  minFeeFor,
+  relay,
 } from "../src";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -210,14 +214,30 @@ async function send(functionName: string, args: unknown[]) {
   return r;
 }
 
-async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTree) {
-  const change: Note = { npk: spend.npk, asset, value: input.note.value - unshield, rho: randomField(), policyHash: 0n };
+interface SpendOptions {
+  /** Where unshielded tokens go. Default: the deposit wallet (linkable!). */
+  recipient?: Hex;
+  /** Submit through a relayer so the deposit wallet never appears in the spending tx. */
+  relayerUrl?: string;
+}
+
+/** Spend `input`: unshield `unshield` to the recipient, keep the rest (minus any relayer fee) as a private change note. */
+async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTree, opts: SpendOptions = {}) {
+  const recipient = opts.recipient ?? account.address;
+  let relayer: Hex = "0x0000000000000000000000000000000000000000";
+  let fee = 0n;
+  if (opts.relayerUrl) {
+    const info = await getRelayerInfo(opts.relayerUrl);
+    if (info.pool.toLowerCase() !== POOL.toLowerCase()) throw new Error("relayer serves a different pool");
+    relayer = info.relayer;
+    fee = minFeeFor(info, TSLA);
+  }
+  if (unshield + fee > input.note.value) throw new Error("note too small for amount + relayer fee");
+  const change: Note = { npk: spend.npk, asset, value: input.note.value - unshield - fee, rho: randomField(), policyHash: 0n };
   const dummyOut: Note = { npk: spend.npk, asset, value: 0n, rho: randomField(), policyHash: 0n };
   const padding: Note = { npk: spend.npk, asset, value: 0n, rho: randomField(), policyHash: 0n };
   const cts: [Uint8Array, Uint8Array] = [seal(change, noteCommitment(change)), seal(dummyOut, noteCommitment(dummyOut))];
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-  const recipient = account.address;
-  const relayer: Hex = "0x0000000000000000000000000000000000000000";
 
   const { public: p, proverToml } = buildJoinsplit({
     keys: spend,
@@ -226,7 +246,7 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
     inputs: [input, { note: padding, position: 0 }],
     outputs: [change, dummyOut],
     publicOut: unshield,
-    fee: 0n,
+    fee,
     ext: { chainId: BigInt(robinhoodTestnet.id), pool: POOL, recipient, relayer, deadline, encryptedOutputs: cts },
   });
   const onchainExt = (await pub.readContract({
@@ -238,25 +258,33 @@ async function joinsplitUnshield(input: Owned, unshield: bigint, tree: MerkleTre
   if (onchainExt !== p.extHash) throw new Error("ext_hash mismatch between SDK and Pool");
 
   const { proof, ms } = prove(proverToml);
-  const before = await pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "balanceOf", args: [recipient] });
-  const r = await send("transact", [
-    {
-      proof,
-      root: p.root,
-      nullifiers: p.nullifiers,
-      commitments: p.commitments,
-      token: TSLA,
-      publicOut: p.publicOut,
-      fee: 0n,
-      recipient,
-      relayer,
-      deadline,
-      encryptedOutputs: cts.map(bytesToHex),
-    },
-  ]);
-  const after = await pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "balanceOf", args: [recipient] });
+  const tx: RelayTransaction = {
+    proof,
+    root: p.root,
+    nullifiers: p.nullifiers,
+    commitments: p.commitments,
+    token: TSLA,
+    publicOut: p.publicOut,
+    fee,
+    recipient,
+    relayer,
+    deadline,
+    encryptedOutputs: [bytesToHex(cts[0]), bytesToHex(cts[1])],
+  };
+  const bal = (who: Hex) => pub.readContract({ address: TSLA, abi: erc20Abi, functionName: "balanceOf", args: [who] });
+  const before = await bal(recipient);
+  let r;
+  if (opts.relayerUrl) {
+    const res = await relay(opts.relayerUrl, tx);
+    r = await pub.waitForTransactionReceipt({ hash: res.txHash });
+    if (r.status !== "success") throw new Error(`relayed transact reverted: ${res.txHash}`);
+    if (r.from.toLowerCase() !== relayer.toLowerCase()) throw new Error("spending tx was not sent by the relayer");
+  } else {
+    r = await send("transact", [tx]);
+  }
+  const after = await bal(recipient);
   if (after - before !== unshield) throw new Error("unshielded amount mismatch");
-  return { r, ms, change };
+  return { r, ms, change, fee };
 }
 
 // ------------------------------------------------------------------ run
@@ -285,16 +313,21 @@ async function main() {
   if (!mine) throw new Error("shielded note not found by trial decryption");
   console.log(`2. scanned ${tree.size} leaves, found our note at position ${mine.position}; local root == on-chain root`);
 
-  // 3. unshield 0.4, keep 0.6 private
-  const j1 = await joinsplitUnshield(mine, (4n * E18) / 10n, tree);
-  console.log(`3. joinsplit #1 (unshield 0.4, 0.6 stays private): ${explorer(j1.r.transactionHash)} (gas ${j1.r.gasUsed}, prove ${j1.ms} ms)`);
+  // 3. unshield 0.4, keep the rest private. With E2E_RELAYER_URL: via the relayer, to a brand-new address.
+  const relayerUrl = process.env.E2E_RELAYER_URL;
+  const fresh = privateKeyToAccount(generatePrivateKey()).address;
+  const viaRelayer: SpendOptions = relayerUrl ? { relayerUrl, recipient: fresh } : {};
+  const j1 = await joinsplitUnshield(mine, (4n * E18) / 10n, tree, viaRelayer);
+  console.log(
+    `3. joinsplit #1 (unshield 0.4${relayerUrl ? ` to fresh address ${fresh} via relayer, fee ${fmt(j1.fee)}` : ""}): ${explorer(j1.r.transactionHash)} (sender ${j1.r.from}, gas ${j1.r.gasUsed}, prove ${j1.ms} ms)`,
+  );
 
   // 4. rescan, spend the change note
   ({ tree, owned } = await syncAndScan(j1.r.blockNumber));
   const change = owned.find((o) => o.cm === noteCommitment(j1.change));
   if (!change) throw new Error("change note not found by trial decryption");
-  const j2 = await joinsplitUnshield(change, change.note.value, tree);
-  console.log(`4. joinsplit #2 (spend the private change note, unshield ${fmt(change.note.value)}): ${explorer(j2.r.transactionHash)} (gas ${j2.r.gasUsed}, prove ${j2.ms} ms)`);
+  const j2 = await joinsplitUnshield(change, change.note.value - j1.fee, tree, relayerUrl ? { relayerUrl, recipient: fresh } : {});
+  console.log(`4. joinsplit #2 (spend the private change note, unshield ${fmt(change.note.value)}): ${explorer(j2.r.transactionHash)} (sender ${j2.r.from}, gas ${j2.r.gasUsed}, prove ${j2.ms} ms)`);
 
   // 5. sweep: unshield any other notes of ours still in the pool (e.g. from an earlier interrupted run)
   ({ tree, owned } = await syncAndScan(j2.r.blockNumber));

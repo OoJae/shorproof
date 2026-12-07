@@ -34,7 +34,7 @@ const txs: { step: string; hash: string; gas: string; note: string }[] = [
 ];
 
 const notYet = [
-  "No relayer yet: the same wallet shielded and unshielded, so those two actions are linkable on-chain. Real unlinkability arrives with the relayer.",
+  "The relayer runs on testnet but isn't a public endpoint yet. With few users, timing and amounts can still link deposits to withdrawals; this improves as the pool grows.",
   "No emergency layer yet (canaries, exit hatch, rate limits). Deposits are capped per asset.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
   "Unaudited. Testnet only. Proof soundness relies on BN254 in v1 (see Honest claims).",

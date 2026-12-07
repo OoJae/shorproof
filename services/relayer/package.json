@@ -1,0 +1,23 @@
+{
+  "name": "@shorproof/relayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Submits Shorproof joinsplits on users' behalf so their wallets never appear in spending transactions.",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shorproof/chain": "workspace:*",
+    "@shorproof/sdk": "workspace:*",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

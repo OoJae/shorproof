@@ -56,7 +56,7 @@ There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
   1. nullify the inputs;
   2. `UniV4SwapAdapter` performs the swap;
   3. the contract completes a partial note on-chain.
-- **Relayer** (`services/relayer` 🔜; until it exists, the submitting EOA links shield and unshield): submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
+- **Relayer ✅ (testnet)** (`services/relayer`): checks its fee policy, simulates the exact `transact`, submits from its own key, and logs only tx hashes. The fee is bound to the relayer's address in the proof's `ext_hash`.: submits every transaction, and verifies and simulates each proof locally first. An `eth_call` state-override verification is **not** valid (see PHASE0).
 - **Indexer** (`services/indexer` 🔜): clients download the whole tree and never request a single path. Today the SDK syncs straight from Pool events ✅.
 
 ## Emergency layer 🔜

@@ -21,7 +21,8 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | **Shielded Pool v0** (shield + private transfer/unshield) | `contracts/src/Pool.sol` | ✅ **live on testnet**: real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md)) |
 | Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
 | SDK: keys, notes, tree, witness builder, X-Wing note sealing | `packages/sdk` | ✅ 19 tests |
-| Relayer, indexer, web app, swap, emergency layer, MCP server | — | 🔜 Phase 1–2 |
+| Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet: relayed unshield to a fresh address |
+| Indexer, web app, swap, emergency layer, MCP server | — | 🔜 Phase 1–2 |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).
 
