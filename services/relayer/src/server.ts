@@ -96,11 +96,7 @@ async function submit(t: RelayTransaction): Promise<RelayResult> {
 }
 
 async function readAsset(token: `0x${string}`): Promise<{ isListed: boolean }> {
-  const [listed] = (await pub.readContract({ address: cfg.pool, abi: poolAbi, functionName: "assets", args: [token] })) as readonly [
-    boolean,
-    boolean,
-    bigint,
-  ];
+  const [listed] = await pub.readContract({ address: cfg.pool, abi: poolAbi, functionName: "assets", args: [token] });
   return { isListed: listed };
 }
 

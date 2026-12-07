@@ -30,3 +30,18 @@ export const POOL_V0_TESTNET: PoolDeployment = {
   deployBlock: 161_944_596n,
   assets: TESTNET_STOCKS,
 };
+
+/**
+ * Pool v1 on Robinhood Chain testnet (2026-12-07): v0 plus the emergency layer (guardian pause,
+ * outflow limits with an exit floor, VerifierRegistry, canaries, hatch). See docs/EMERGENCY.md.
+ */
+export const POOL_V1_TESTNET: PoolDeployment = {
+  version: "v1",
+  chainId: 46630,
+  pool: "0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad",
+  deployBlock: 162_108_871n,
+  assets: TESTNET_STOCKS,
+};
+
+/** The testnet pool apps should use. */
+export const CURRENT_TESTNET_POOL = POOL_V1_TESTNET;

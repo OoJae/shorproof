@@ -18,14 +18,14 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | Q-Score: quantum exposure check for any wallet | `apps/site`, `packages/qscore` | ✅ live locally, reads Robinhood Chain mainnet |
 | Stock-token registry (205 tokens, verified on-chain via beacon) | `packages/chain` | ✅ `pnpm sync:stocks` |
 | Joinsplit circuit (2-in/2-out, depth 32, partial notes) | `circuits/` | ✅ 10 tests; 14,220 gates; ~1 s to prove |
-| **Shielded Pool v0** (shield + private transfer/unshield) | `contracts/src/Pool.sol` | ✅ **live on testnet**: real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md)) |
+| **Shielded Pool v1**: shield, private transfer/unshield, plus the emergency layer (guardian pause, rate limits with an exit floor, verifier timelock, Shor Bounty canaries, hatch) | `contracts/src/` | ✅ **live on testnet**, independently reviewed (not audited): real TSLA shielded and withdrawn with real proofs ([docs/TESTNET.md](docs/TESTNET.md), [docs/EMERGENCY.md](docs/EMERGENCY.md)) |
 | Poseidon2 in Noir, TS, Solidity and Python, checked against shared vectors | `vectors/` | ✅ |
 | SDK: recovery phrase and keys, `tshor1…` addresses, encrypted vault, notes, tree, witness builder, X-Wing note sealing, note scanner, chain sync | `packages/sdk` | ✅ 36 tests |
 | Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet: relayed unshield to a fresh address |
 | Site and brand kit: 3D scroll story, Q-Score, claims, testnet log, `/brand` with downloadable assets | `apps/site`, [marketing/BRAND.md](marketing/BRAND.md) | ✅ **live at [shorproof.dev](https://shorproof.dev)** ([docs/DEPLOY.md](docs/DEPLOY.md)) |
 | Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: synced Pool v0, wallet scan matches on-chain root |
 | **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, run locally; strict CSP, no third-party requests except the RPC and relayer ([docs/WEB.md](docs/WEB.md)) |
-| Swap, Pool v1 safety layer (pause, rate limits, canaries, hatch), MCP server | — | 🔜 Phase 2 |
+| Swap, MCP server | — | 🔜 Phase 2 |
 
 Phase 0 results and reproduce commands are in [docs/spikes/PHASE0.md](docs/spikes/PHASE0.md).
 
@@ -48,6 +48,7 @@ Copy `.env.example` to `.env`. Never commit `.env` or any key.
 ## Docs
 - [CLAIMS](docs/CLAIMS.md): the honest claims matrix
 - [ARCHITECTURE](docs/ARCHITECTURE.md): keys, notes, proofs, flows, emergency layer, agents
+- [EMERGENCY](docs/EMERGENCY.md): pause, rate limits, canaries and the hatch, and what a hatch claim reveals
 - [WEB](docs/WEB.md): the private wallet app, in-browser proving, its security headers
 - [TESTNET](docs/TESTNET.md): deployments and every end-to-end run, with tx links
 - [TOOLCHAIN](docs/TOOLCHAIN.md): pinned versions and why

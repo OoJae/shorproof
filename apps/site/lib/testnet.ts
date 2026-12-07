@@ -2,8 +2,12 @@
 export const EXPLORER = "https://explorer.testnet.chain.robinhood.com";
 
 export const CONTRACTS: { name: string; address: string }[] = [
-  { name: "Pool v0", address: "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c" },
-  { name: "Joinsplit verifier (ZK UltraHonk)", address: "0xEA9Ad73708257ebD00Bf2A106C76B78a093E1628" },
+  { name: "Pool v1 (emergency layer)", address: "0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad" },
+  { name: "Verifier registry (14-day timelock)", address: "0xDf291d6Fd0e70e4783d5f7b2bc951d179021781B" },
+  { name: "Joinsplit verifier (ZK UltraHonk)", address: "0xfc4DdA534f9a2aDF5eCe8919C00c377E6deFc11d" },
+  { name: "Shor Bounty canaries", address: "0x558f04399b70c9CAed1300856b0bFD1180D14863" },
+  { name: "Hatch", address: "0x143d933773BBCE57b1b91B12e66C07e7E1357009" },
+  { name: "Pool v0 (superseded)", address: "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c" },
   { name: "Relayer", address: "0x047747aC2b18D5Cf15Bf19aeFcE5FBAa9918030a" },
 ];
 

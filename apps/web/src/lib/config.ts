@@ -1,11 +1,11 @@
-import { POOL_V0_TESTNET, robinhoodTestnet } from "@shorproof/chain";
+import { CURRENT_TESTNET_POOL, robinhoodTestnet } from "@shorproof/chain";
 import { createPublicClient, http } from "viem";
 
 /**
  * Build-time configuration (Vite inlines VITE_* variables). Testnet only: the app refuses to
  * start against any other chain until there is a reviewed mainnet deployment.
  */
-export const DEPLOYMENT = POOL_V0_TESTNET;
+export const DEPLOYMENT = CURRENT_TESTNET_POOL;
 export const CHAIN = robinhoodTestnet;
 export const NETWORK = "testnet" as const;
 

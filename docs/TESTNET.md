@@ -2,7 +2,34 @@
 
 Explorer: `https://explorer.testnet.chain.robinhood.com`. Deployer/owner `0x1fdA0DfaAA7a992e10df5cAd7dDB876d58249899` (testnet-only key in `.env`).
 
-## Pool v0 (current), deployed 2026-12-07
+## Pool v1 (current), deployed 2026-12-07
+v0 plus the emergency layer: guardian pause, per-asset outflow limits with an exit floor, `VerifierRegistry`, Shor Bounty canaries and the hatch. Spec: [EMERGENCY.md](EMERGENCY.md).
+
+| Contract | Address |
+|---|---|
+| **Pool** | `0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad` (deploy block 162,108,871) |
+| VerifierRegistry | `0xDf291d6Fd0e70e4783d5f7b2bc951d179021781B` |
+| JoinsplitVerifier (same circuit as v0) | `0xfc4DdA534f9a2aDF5eCe8919C00c377E6deFc11d` |
+| Canaries | `0x558f04399b70c9CAed1300856b0bFD1180D14863` |
+| Hatch | `0x143d933773BBCE57b1b91B12e66C07e7E1357009` |
+| RelationsLib / ZKTranscriptLib | reused from v0 (below) |
+
+- **Owner and guardian:** both are the testnet deployer.
+- **Listed assets:** the same five test stocks. Each has a deposit cap of 1,000 shares and an outflow bucket of 250 shares refilling 250 shares a day.
+- **Deploy:** 11 transactions, 14.7M gas in total. The script is `contracts/script/DeployPool.s.sol`; its broadcast log is in `contracts/broadcast/`.
+
+### End-to-end on v1
+| Step | Tx | Sender | Gas | Notes |
+|---|---|---|---|---|
+| Shield 1 TSLA (`e2e:testnet`) | [0x33891df3…](https://explorer.testnet.chain.robinhood.com/tx/0x33891df3f7f03ddb8d5a5dc536f00ccb5ac5bb6b65cbf29c851c5c0dd80a3736) | deposit wallet | 984,567 | |
+| Unshield 0.4 to a fresh address | [0xfc8496b5…](https://explorer.testnet.chain.robinhood.com/tx/0xfc8496b526f159965c6c189b3c46db116bc16a1e8b5bd2b6ff789d8a6ee5f206) | **relayer** | 4,695,561 | Draws on the outflow bucket |
+| Spend the private change note | [0x1dae2622…](https://explorer.testnet.chain.robinhood.com/tx/0x1dae262270048513a96f0b9c33f979a3e94594b380bd4ac5b480d5c63e2200d7) | **relayer** | 4,697,155 | |
+| Shield 0.5 TSLA to a web-app account | [0xe6b1c944…](https://explorer.testnet.chain.robinhood.com/tx/0xe6b1c9446d00ffa57d1a56c3bcdef63a94c907363601a8d9b70fb2b061aae265) | deposit wallet | 971,337 | Address from the chain-bound key derivation |
+| Withdraw 0.2 TSLA in the web app | [0xa1c3b3ec…](https://explorer.testnet.chain.robinhood.com/tx/0xa1c3b3ec19c847c388e32e5c40b18dc262177c9a3b2ef8badefe92083eae40e9) | **relayer** | 4,743,081 | Proved in the browser in 0.35 s. Afterwards the pool's accounted balance equals its token balance (0.299) |
+
+Compared with v0, a v1 spend costs about 1% more gas (one extra storage read and write for the outflow bucket and accounted balance).
+
+## Pool v0 (superseded by v1), deployed 2026-12-07
 | Contract | Address |
 |---|---|
 | **Pool** | `0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c` (deploy block 161,944,596) |
@@ -58,7 +85,7 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 - **The fee is paid in the withdrawn token.** That's fine now, but the relayer then has to sell stock tokens to cover its ETH gas.
 
 ## Web app run: proofs made in the browser
-`apps/web` against Pool v0 with the local relayer ([WEB.md](WEB.md)). Every proof below was generated in Chrome by the app's web worker (10 threads), not by a script. Test accounts were created or restored from 24-word phrases in the app.
+`apps/web` against Pool v0 with the local relayer, before key derivation was bound to the chain id ([WEB.md](WEB.md)). Every proof below was generated in Chrome by the app's web worker (10 threads), not by a script. Test accounts were created or restored from 24-word phrases in the app.
 
 | Step | Tx | Sender | Gas | Notes |
 |---|---|---|---|---|
@@ -68,10 +95,11 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 | Shield 0.5 TSLA to account C | [0x37a7113c…](https://explorer.testnet.chain.robinhood.com/tx/0x37a7113ca651f3e57f88926babdfb843fbd38fc4cc6fb48c6e4e98f794c5f824) | deposit wallet | 931,615 | |
 | Withdraw 0.1 TSLA from C to a fresh address, **under the production CSP** | [0xe9c24cec…](https://explorer.testnet.chain.robinhood.com/tx/0xe9c24cec3e6e754df5e34b0d0d80e6fced992c8100cdf731e720e11b98aa60c8) | **relayer** | 4,658,893 | Proved in 0.38 s. Production build served with the production headers; no CSP violations, and no requests except our origin, the RPC and the relayer |
 
-## What v0 does NOT do yet (be honest about this in public)
+## What v1 does NOT do yet (be honest about this in public)
 - **The relayer, indexer and web app run locally.** None is deployed as a public endpoint yet. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
-- **No emergency layer.** There's no guardian pause, canaries, hatch or withdrawal rate limits yet; deposits are limited only by the per-asset cap.
-- **Verifier is immutable in v0.** `VerifierRegistry` with its ≥14-day timelock comes later. Upgrading today means deploying a new Pool.
+- **Admin keys are secp256k1.** The owner and guardian are one testnet EOA. Hash-based admin signatures (`PQAuthorizer`) come later.
+- **The hatch only helps if it triggers first.** Once BN254 is broken, forged notes could be claimed against the hatch root, so the canaries and the guardian have to fire before that happens ([EMERGENCY.md](EMERGENCY.md)).
+- **A hatch claim publishes the claimant's spend key.** It's bound to the chain, but it covers every pool on that chain until the circuit gets a pool-specific claim key (before mainnet).
 - **Issuer controls apply.** The Stock token's pause, blocklist and `adminBurn` can freeze or burn pool-held tokens (`docs/spikes/PHASE0.md` §5).
 - **Unaudited.** Testnet only.
 

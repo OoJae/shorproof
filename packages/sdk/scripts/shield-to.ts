@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, createWalletClient, erc20Abi, http, parseUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { POOL_V0_TESTNET, robinhoodTestnet } from "@shorproof/chain";
+import { CURRENT_TESTNET_POOL, robinhoodTestnet } from "@shorproof/chain";
 import {
   assetField,
   bytesToHex,
@@ -36,7 +36,7 @@ if (!addrArg || !amountArg) {
 }
 const encoded = addrArg.startsWith("@") ? readFileSync(addrArg.slice(1), "utf8") : addrArg;
 const to = decodeAddress(encoded, "testnet");
-const dep = POOL_V0_TESTNET;
+const dep = CURRENT_TESTNET_POOL;
 const token = dep.assets.find((a) => a.symbol === symbol.toUpperCase());
 if (!token) throw new Error(`unknown asset ${symbol}; listed: ${dep.assets.map((a) => a.symbol).join(", ")}`);
 const amount = parseUnits(amountArg, token.decimals);

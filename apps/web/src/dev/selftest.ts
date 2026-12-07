@@ -14,6 +14,7 @@ import {
   randomField,
 } from "@shorproof/sdk";
 import { prover } from "../prover/client";
+import { DEPLOYMENT } from "../lib/config";
 
 export async function selftest() {
   const acct = accountFromEntropy(crypto.getRandomValues(new Uint8Array(32)), "testnet");
@@ -38,7 +39,7 @@ export async function selftest() {
     fee: 0n,
     ext: {
       chainId: 46630n,
-      pool: "0x88142Abade2578a45Ff5dBC20FdD46F530a0af8c",
+      pool: DEPLOYMENT.pool,
       recipient: "0x000000000000000000000000000000000000bEEF",
       relayer: "0x0000000000000000000000000000000000000000",
       deadline: 2n ** 40n,
