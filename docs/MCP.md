@@ -18,6 +18,11 @@ It runs on testnet only, with test tokens. There is no mainnet setting.
 | `get_quote` | read | Expected output, the minimum this server would accept, and the relayer fee |
 | `private_swap` | write | Sells from the private balance: proved locally, sent by the relayer, checked on receipt |
 | `get_policy` | read | Agent mode: tokens, pairs, caps, expiry and swaps left today. Owner mode: the auto-approve sizes |
+| `place_order` | write | Pool v3 only. A sealed batch order: proved locally, its terms sealed to the solver, placed by the relayer |
+| `list_orders` | read | Pool v3 only. This key's batch orders: open, filled (with the amount received), refunded or cancelled |
+| `cancel_order` | write | Pool v3 only. Cancels an open order; the amount and the solver fee come back |
+
+The three order tools appear only when the deployment has batch auctions ([BATCH.md](BATCH.md)). Pool v3 isn't on testnet yet, so the pinned build shows the first four. See [Batch orders](#batch-orders-pool-v3).
 
 There is deliberately **no tool that sends, withdraws, unshields, or funds or revokes an agent**. Through this server, an AI client can only swap between the pool's listed tokens. Value never leaves the pool. Funding and revoking agents are commands for the person at the terminal (below).
 
@@ -148,7 +153,9 @@ Use the repo's own `tsx` (as above), not `npx tsx` from another directory, which
 | `autoApproveUpTo` | owner: 0 for every token; agent: unlimited | A sell (amount plus fee) above this needs a human "yes" in the client. Agent-mode swaps are already capped by the policy |
 | `autoApproveDailyUpTo` | 5 × `autoApproveUpTo` (agent: unlimited) | Past this total of auto-approved sells in any 24 hours, every sell asks. Recorded in `auto-approved.json` next to the config file, so a restart doesn't reset it |
 | `maxSlippageBps` | 100 | The most a caller may ask for; the hard ceiling is 1000. Default per swap: 50 |
-| `maxFeeBps` | 100 (1%) | The largest relayer fee accepted, as a share of what the swap, funding or revoke moves; the hard ceiling is 1000. A relayer asking more is refused before anything is proved |
+| `maxFeeBps` | 100 (1%) | The largest relayer fee accepted, as a share of what the swap, order, funding or revoke moves; the hard ceiling is 1000. A relayer asking more is refused before anything is proved |
+
+`SHORPROOF_MCP_DEPLOYMENT` (env only) names a deployment JSON to use instead of the pinned Pool v2, such as a Pool v3 deployed on a fork. It is refused unless `rpcUrl` is localhost, and the chain id must still be testnet's.
 
 **Where keys live:**
 - macOS Keychain: service `dev.shorproof.mcp`, via `security`, with the value passed on stdin rather than argv.
@@ -177,6 +184,23 @@ Use the repo's own `tsx` (as above), not `npx tsx` from another directory, which
 
 Swaps are serialized per server, so two tool calls can't spend the same note.
 
+## Batch orders (Pool v3)
+
+A batch order joins the current 10-minute window instead of trading now. Every order in a window fills at one price, and its size, side and limit never appear on-chain ([BATCH.md](BATCH.md)).
+
+**`place_order`** runs like a swap, with these differences:
+1. **Solver check.** The relayer's `/info` must list a solver for this pool, with a well-formed X-Wing key. Otherwise nobody would settle the order, so it is refused.
+2. **Limit.** The limit is the server's own quote less `slippage_bps`. The order fills at the batch price only if that gives at least the limit; otherwise it is refunded, and the solver keeps the fee.
+3. **Policy and approval.** The order circuit enforces the agent's policy as a swap does, and an order uses one of today's tickets. The sell plus fee counts toward the auto-approve sizes, and above them the human is asked, with the limit, today's price and the window's closing time.
+4. **Sealing.** The proof is made locally. The order's opening (side, size, limit, fee, output) is sealed to the solver's X-Wing key and bound to the order commitment. The relayer refuses plaintext terms.
+5. **Receipt check.** The receipt must come from the relayer and carry an `OrderPlaced` event with this order's commitment.
+
+**`list_orders`** rebuilds each order from chain events: `open`, `filled` (with the amount received), `refunded` (limit not reached, fee charged) or `cancelled` (fee returned). An order settles within an hour after its window closes. After `settleBy`, an open order can only be cancelled.
+
+**`cancel_order`** proves an unpriced settlement of just that slot and has the relayer submit it. Before proving, it checks the Pool's view of the batch to confirm the order is still open. The receipt must carry the batch's `BatchSettled` event. An order whose fee can't be rebuilt from chain data (it spent a note this key never saw) can't be cancelled here.
+
+What is public for an order: the pair, the route and the window it was placed in. Each batch's settlement shows totals per side and the price. A lone order on its side reveals its size through those totals, so orders hide best in busy windows.
+
 ## Threat model
 
 | Risk | What limits it |
@@ -188,9 +212,10 @@ Swaps are serialized per server, so two tool calls can't spend the same note.
 | A leaked agent credential | Bounded by the policy: at most `(max sold + max fee) × swaps per day` per UTC day, only on the owner's pairs, never out of the pool. Revoke moves the funds back; the index is then never funded again |
 | The owner's phrase | Typed at a hidden prompt or piped on stdin, never argv. A multi-line paste is read whole, so none of it reaches the shell. Stored in the OS keychain, behind a prompt on macOS. Never printed, never in an MCP response. In `serve`, stdout carries only MCP messages: every log, including the prover's, goes to stderr |
 | Tampered proving data | Compiled circuits and the 2 MB setup are checked against SHA-256 pins before use |
+| The solver (batch orders) | It learns each order's side, size, limit and fee, but not whose it is. It can skip an order (cancel it for free) or trade ahead of the batch's AMM leg; the limit bounds both. Openings reach it sealed with X-Wing, never in classical-only encryption |
 
 **What it does not hide:**
-- A swap's tokens, amounts, route and time are public on-chain, as for every Pool v2 swap.
+- A swap's tokens, amounts, route and time are public on-chain, as for every Pool v2 swap. A batch order hides its amounts and side, but not its pair or window.
 - The relayer also sees the request and your IP.
 - The link to *you* is what stays private.
 - Fund safety still rests on BN254 proofs, so it is not quantum-safe yet. See [CLAIMS.md](CLAIMS.md).
@@ -200,7 +225,7 @@ Swaps are serialized per server, so two tool calls can't spend the same note.
 ## Testing
 
 ```bash
-pnpm --filter @shorproof/mcp-server test       # units + an in-memory MCP client (elicitation yes/no/absent)
+pnpm --filter @shorproof/mcp-server test       # units + an in-memory MCP client (elicitation yes/no/absent, order tools)
 ```
 
 **End-to-end on an anvil fork of testnet.** A scripted MCP client drives the real `serve` process over stdio, with real proofs and the real Pool v2 contracts. The routes are switched on in the fork's storage.

@@ -17,7 +17,7 @@ import { Noir } from "@noir-lang/noir_js";
 import { bytesToHex, type Hex, type NoirInputs } from "@shorproof/sdk";
 import pins from "./pins.json" with { type: "json" };
 
-export type CircuitName = "swap" | "joinsplit";
+export type CircuitName = "swap" | "joinsplit" | "order" | "batch";
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CIRCUITS_DIR = join(HERE, "../circuits");
 

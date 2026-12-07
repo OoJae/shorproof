@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type OwnedNote, epochTicket, deriveKeys, poolAbi } from "@shorproof/sdk";
 import { formatAmount, parseAmount } from "../src/amounts";
-import { autoApproveDailyLimit, feeWithinCap, loadConfig, routeFor } from "../src/config";
+import { POOL_V2_TESTNET } from "@shorproof/chain";
+import { autoApproveDailyLimit, feeWithinCap, loadConfig, parseDeployment, routeFor } from "../src/config";
 import { AutoApproveLedger } from "../src/ledger";
-import { swappedOut } from "../src/trader";
+import { orderId, swappedOut } from "../src/trader";
 import { type AbiEvent, type AbiParameter, type TransactionReceipt, encodeAbiParameters, encodeEventTopics } from "viem";
 import { FileKeyStore } from "../src/keystore";
 import { type AgentSwapIntent, checkAgentSwap, freeTicket } from "../src/policyCheck";
@@ -205,5 +206,48 @@ describe("hardening (review 2026-12-07)", () => {
     const receipt = { logs: [log([1n, 2n])] } as unknown as TransactionReceipt;
     expect(swappedOut(receipt, pool, [1n, 2n])).toBe(777n);
     expect(() => swappedOut(receipt, pool, [3n, 4n])).toThrow(/isn't this swap/);
+  });
+});
+
+describe("batch orders (Pool v3)", () => {
+  const v3 = {
+    ...POOL_V2_TESTNET,
+    deployBlock: POOL_V2_TESTNET.deployBlock.toString(),
+    pool: "0x00000000000000000000000000000000000000b3",
+    batch: { hatch: "0x00000000000000000000000000000000000000b4" },
+  };
+
+  it("the pinned testnet pool has no batch tools; a v3 deployment does", () => {
+    expect(loadConfig({}).batch).toBe(false);
+    const d = parseDeployment(JSON.stringify(v3));
+    expect(d.batch?.hatch).toBe(v3.batch.hatch);
+    const c = loadConfig({}, d);
+    expect(c.batch).toBe(true);
+    expect(c.pool).toBe(v3.pool);
+  });
+
+  it("takes a deployment from the environment only against a local RPC, and only for testnet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-dep-"));
+    const file = join(dir, "v3.json");
+    writeFileSync(file, JSON.stringify(v3));
+    const saved = process.env.SHORPROOF_MCP_DEPLOYMENT;
+    process.env.SHORPROOF_MCP_DEPLOYMENT = file;
+    try {
+      expect(() => loadConfig({})).toThrow(/local forks only/);
+      expect(() => loadConfig({ rpcUrl: "https://rpc.example.org" })).toThrow(/local forks only/);
+      expect(loadConfig({ rpcUrl: "http://127.0.0.1:8545" }).batch).toBe(true);
+      writeFileSync(file, JSON.stringify({ ...v3, chainId: 4663 }));
+      expect(() => loadConfig({ rpcUrl: "http://127.0.0.1:8545" })).toThrow(/testnet-only/);
+      writeFileSync(file, JSON.stringify({ ...v3, pool: "0xnot" }));
+      expect(() => loadConfig({ rpcUrl: "http://127.0.0.1:8545" })).toThrow(/pool is not an address/);
+    } finally {
+      if (saved === undefined) delete process.env.SHORPROOF_MCP_DEPLOYMENT;
+      else process.env.SHORPROOF_MCP_DEPLOYMENT = saved;
+    }
+  });
+
+  it("order ids are the batch key's first 12 hex digits and the slot", () => {
+    expect(orderId({ batchKey: 0xabcn << 240n, slot: 7 })).toBe("0abc00000000-7");
+    expect(orderId({ batchKey: 1n, slot: 15 })).toBe("000000000000-15");
   });
 });

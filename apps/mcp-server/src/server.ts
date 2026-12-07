@@ -1,10 +1,13 @@
 /**
- * The MCP surface: four tools, nothing else.
+ * The MCP surface: four tools, plus three for batch auctions when the pool has them (Pool v3).
  *
  *   get_private_balance  read  this key's private balances in the pool
  *   get_quote            read  expected output, minimum and relayer fee for a swap
  *   private_swap         write a private swap, proved locally, sent by the relayer
  *   get_policy           read  the agent's limits and today's remaining swaps (agent mode)
+ *   place_order          write a sealed batch order (v3 only); the output comes back to this key
+ *   list_orders          read  this key's batch orders and what each received (v3 only)
+ *   cancel_order         write cancel an open order; amount and fee come back (v3 only)
  *
  * Deliberately absent: sends, withdrawals, unshielding, funding or revoking agents. An AI client
  * can only trade between the pool's listed tokens; value never leaves the pool through this server.
@@ -18,19 +21,20 @@ import { z } from "zod";
 import { formatAmount, parseAmount } from "./amounts";
 import { assetBySymbol, autoApproveLimit } from "./config";
 import { freeTicket, ticketsUsed } from "./policyCheck";
-import type { SwapSummary, Trader } from "./trader";
+import type { OrderSummary, SwapSummary, Trader } from "./trader";
 import { describeError, UserFacingError } from "./untrusted";
 
 export const SERVER_NAME = "shorproof";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 const text = (obj: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(obj, null, 2) }] });
 const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `Error: ${describeError(e)}` }], isError: true });
 
 /** What the tools need from a Trader (tests pass a stub). */
-export type TraderLike = Pick<Trader, "config" | "agent" | "quote" | "swap"> & {
-  wallet: Pick<Trader["wallet"], "exclusive" | "sync" | "balances" | "account" | "usedTickets">;
-};
+export type TraderLike = Pick<Trader, "config" | "agent" | "quote" | "swap"> &
+  Partial<Pick<Trader, "placeOrder" | "listOrders" | "cancelOrder">> & {
+    wallet: Pick<Trader["wallet"], "exclusive" | "sync" | "balances" | "account" | "usedTickets">;
+  };
 
 export function createServer(trader: TraderLike): McpServer {
   const cfg = trader.config;
@@ -177,6 +181,79 @@ export function createServer(trader: TraderLike): McpServer {
     },
   );
 
+  const { placeOrder, listOrders, cancelOrder } = trader;
+  if (cfg.batch && placeOrder && listOrders && cancelOrder) {
+    server.registerTool(
+      "place_order",
+      {
+        title: "Place a batch order",
+        description:
+          `Sell ${"`amount`"} of ${"`sell`"} for ${"`buy`"} in the pool's next batch auction instead of swapping now. ` +
+          `All orders in a 10-minute window fill at one price, so nobody can trade in front of them; the order's size and limit are sealed ` +
+          `to the solver and never appear on-chain. The limit is today's quote less ${"`slippage_bps`"}: the order fills at the batch price ` +
+          `only if that gives at least the limit, otherwise it's refunded. It settles within an hour after the window closes. ` +
+          `Sells above the auto-approve size ask the human to approve in the client. ` +
+          (mode === "agent" ? "The owner's policy applies as for a swap and an order uses one of today's swaps. " : "") +
+          `Get a quote first and tell the user what it will do.`,
+        inputSchema: {
+          sell: symbol.describe("Token to sell"),
+          buy: symbol.describe("Token to buy"),
+          amount,
+          slippage_bps: z.number().int().min(1).max(cfg.maxSlippageBps).optional().describe(`How far under today's quote the limit sits, in basis points (default 50, max ${cfg.maxSlippageBps})`),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async ({ sell, buy, amount: a, slippage_bps }) => {
+        try {
+          const asset = assetBySymbol(cfg, sell)!;
+          const raw = parseAmount(a, asset.decimals);
+          const result = await placeOrder.call(trader, sell, buy, raw, slippage_bps, (s) => askHumanOrder(server, s));
+          return text({ status: "placed", ...result });
+        } catch (e) {
+          return fail(e);
+        }
+      },
+    );
+
+    server.registerTool(
+      "list_orders",
+      {
+        title: "Batch orders",
+        description:
+          "This key's batch orders: open (waiting for its batch to settle), filled (with what it received), refunded (limit not reached) or cancelled. " +
+          "Rebuilt locally from chain events. The id is what cancel_order takes.",
+        inputSchema: {},
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async () => {
+        try {
+          return text({ orders: await listOrders.call(trader) });
+        } catch (e) {
+          return fail(e);
+        }
+      },
+    );
+
+    server.registerTool(
+      "cancel_order",
+      {
+        title: "Cancel a batch order",
+        description:
+          "Cancel one of this key's open batch orders. The amount and the solver fee come back to this key's private balance; no fee is charged. " +
+          "Takes up to a minute. Call list_orders for the id.",
+        inputSchema: { id: z.string().regex(/^[0-9a-f]{12}-\d{1,2}$/, "an id from list_orders").describe("The order id from list_orders") },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      },
+      async ({ id }) => {
+        try {
+          return text({ status: "cancelled", ...(await cancelOrder.call(trader, id)) });
+        } catch (e) {
+          return fail(e);
+        }
+      },
+    );
+  }
+
   return server;
 }
 
@@ -197,6 +274,30 @@ async function askHuman(server: McpServer, s: SwapSummary): Promise<boolean> {
     requestedSchema: {
       type: "object",
       properties: { approve: { type: "boolean", title: "Approve this swap", description: "Tick to send the swap" } },
+      required: ["approve"],
+    },
+  });
+  return res.action === "accept" && res.content?.approve === true;
+}
+
+/** The same, for a batch order. */
+async function askHumanOrder(server: McpServer, s: OrderSummary): Promise<boolean> {
+  const caps = server.server.getClientCapabilities();
+  if (!caps?.elicitation) {
+    throw new UserFacingError(
+      `this order (${s.amountIn}) is above the auto-approve size and this MCP client can't ask the user to approve it. ` +
+        `Order a smaller amount, or the user can raise autoApproveUpTo in the shorproof-mcp config.`,
+    );
+  }
+  const res = await server.server.elicitInput({
+    mode: "form",
+    message:
+      `Approve a private batch order on Shorproof (Robinhood Chain testnet)?\n` +
+      `Sell ${s.amountIn} for at least ${s.limit} (about ${s.indicativeOut} at today's price), pair ${s.route}, solver fee ${s.solverFee}. ` +
+      `The batch closes at ${s.batchClosesAt}; if the price doesn't reach the limit it is refunded.`,
+    requestedSchema: {
+      type: "object",
+      properties: { approve: { type: "boolean", title: "Approve this order", description: "Tick to place the order" } },
       required: ["approve"],
     },
   });

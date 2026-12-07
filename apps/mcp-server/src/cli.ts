@@ -71,7 +71,7 @@ function ownerTrader(cfg: ServerConfig, ks: KeyStore) {
   const acct = accountFromEntropy(entropy, { network: "testnet", pool: cfg.pool });
   entropy.fill(0);
   const pc = client(cfg);
-  const wallet = new PoolWallet(acct, pc as never, cfg.pool, cfg.deployBlock, 0n);
+  const wallet = new PoolWallet(acct, pc as never, cfg.pool, cfg.deployBlock, 0n, cfg.batch);
   return { trader: new Trader({ config: cfg, client: pc as never, prover: new LocalProver() }, wallet), acct };
 }
 
@@ -295,7 +295,7 @@ async function serve(cfg: ServerConfig, ks: KeyStore) {
   let trader: Trader;
   if (cfg.mode === "agent") {
     const c = agentCredential(ks, cfg);
-    const wallet = new PoolWallet(agentAccountFromCredential(c), pc as never, cfg.pool, cfg.deployBlock, agentPolicyHash(c));
+    const wallet = new PoolWallet(agentAccountFromCredential(c), pc as never, cfg.pool, cfg.deployBlock, agentPolicyHash(c), cfg.batch);
     trader = new Trader({ config: cfg, client: pc as never, prover }, wallet, c);
   } else {
     trader = ownerTrader(cfg, ks).trader;

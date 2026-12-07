@@ -3,7 +3,7 @@
  * queries). The RPC sees the same log range requests from every wallet.
  */
 import type { PublicClient } from "viem";
-import { type Account, type ChainCursor, type Hex, NoteScanner, type OwnedNote, assetField, syncFromChain } from "@shorproof/sdk";
+import { type Account, type ChainCursor, type Hex, NoteScanner, type OwnedNote, type OwnedOrder, assetField, syncFromChain } from "@shorproof/sdk";
 
 export class PoolWallet {
   private scanner: NoteScanner;
@@ -21,6 +21,8 @@ export class PoolWallet {
     private readonly pool: Hex,
     private readonly deployBlock: bigint,
     readonly policyHash: bigint,
+    /** Pool v3: also follow batch orders and settlements. */
+    private readonly batch = false,
   ) {
     this.scanner = this.fresh();
   }
@@ -40,7 +42,7 @@ export class PoolWallet {
   async sync(minBlock?: bigint): Promise<bigint> {
     for (let attempt = 1; ; attempt++) {
       try {
-        this.cursor = await syncFromChain(this.client, this.pool, this.cursor ?? { deployBlock: this.deployBlock }, this.scanner, this.spent, { minBlock });
+        this.cursor = await syncFromChain(this.client, this.pool, this.cursor ?? { deployBlock: this.deployBlock }, this.scanner, this.spent, { minBlock, batch: this.batch });
         return this.cursor.syncedBlock;
       } catch (e) {
         this.scanner = this.fresh();
@@ -57,6 +59,14 @@ export class PoolWallet {
   }
   get usedTickets(): ReadonlySet<bigint> {
     return this.scanner.usedTickets;
+  }
+
+  /** This key's batch orders (Pool v3), rebuilt from chain data. */
+  orders(): readonly OwnedOrder[] {
+    return this.scanner.orders();
+  }
+  get pricedBatches(): ReadonlySet<bigint> {
+    return this.scanner.pricedBatches;
   }
 
   /** Unspent notes this wallet may spend, optionally of one token. */

@@ -182,7 +182,7 @@ Commit, reveal and pro-rata payout follow the same rules, windows and totals as 
 What the trader should know:
 
 1. **A lone order on its side reveals its size.** When only one filled order sells on a side, `filled` and `fees` for that side are exactly its `amount_in` and `fee`. Hiding size and side needs other orders in the batch, so it works best in busy windows. A wallet can show how many orders a batch already holds before placing, though not their sides.
-2. **The solver sees the openings, not the owners.** For each order it learns side, size, limit, fee and `out_partial`, but not the key behind `out_partial`. It could skip an order (the owner cancels for free) or trade ahead of the residual. Each order's `min_out` bounds that, as with any AMM trade. Delivering the openings is not built yet, and it must be post-quantum: sealed to the solver with X-Wing. Anything sent over classical TLS alone would be open to harvest-now-decrypt-later.
+2. **The solver sees the openings, not the owners.** For each order it learns side, size, limit, fee and `out_partial`, but not the key behind `out_partial`. It could skip an order (the owner cancels for free) or trade ahead of the residual. Each order's `min_out` bounds that, as with any AMM trade. Openings reach the solver sealed with X-Wing (see "Relayer and solver"), because anything sent over classical TLS alone would be open to harvest-now-decrypt-later.
 3. **Timing.** An order is placed and settled at public times, and the window narrows when it was placed. Fees should be standard values, because an unusual fee can identify an order.
 4. **Soundness is BN254**, as for the whole pool (AUDIT.md, risk 1). The contract checks above don't rely on the proof: closed slots, outflow limits, caps, surplus and conservation of the AMM leg are all checked on-chain.
 
@@ -293,7 +293,10 @@ A relayer with `RELAYER_SOLVER_SEED` and `RELAYER_BATCH_POOLS` set runs a solver
 
 The relayer pays gas for placements and cancels and earns only from settled fees. The bounded queue is the only rate limit, which is acceptable on testnet; a mainnet relayer needs a better answer to place-then-cancel griefing. Tests: `services/relayer/test/batch.test.ts`. They cover the wire format, sealing, the policy, the solver against a mock chain, and one real proof of the BatchPoolReal settlement, checked against the fixture's public inputs.
 
+## MCP (`apps/mcp-server`)
+
+When the deployment has batch auctions, `shorproof-mcp` adds `place_order`, `list_orders` and `cancel_order` (MCP.md). It quotes the limit itself, re-checks an agent's policy locally, asks the human above the auto-approve size, seals the opening to the relayer's solver, and checks the `OrderPlaced` or `BatchSettled` receipt. Cancels are proved locally (`buildCancel`) and relayed. There is still no tool that sends or withdraws. Tests: `apps/mcp-server/test/server.test.ts` and `units.test.ts`.
+
 ## Not built yet
 - The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
-- An MCP tool for agents.
 - A deploy script for Pool v3 (registry slots `ORDER` and `BATCH`, `BatchHatch`, the v4 adapter with `roundTripFeeBps`), and a fork end-to-end test. Deploying needs a go-ahead.

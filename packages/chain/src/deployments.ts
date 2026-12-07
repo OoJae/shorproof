@@ -13,6 +13,8 @@ export interface PoolDeployment {
   assets: { symbol: string; name: string; address: Address; decimals: number }[];
   /** Pool v2+: private swaps. Route bytes are abi.encode(PoolKey) for the v4 adapter. */
   swap?: { quoter: Address; routes: Hex[] };
+  /** Pool v3 (BatchPool): sealed-size batch auctions on the same routes; `hatch` is its BatchHatch. */
+  batch?: { hatch: Address };
 }
 
 /** The faucet's test Stock tokens (Robinhood Chain testnet). uiMultiplier is 1.0 for all of them today. */

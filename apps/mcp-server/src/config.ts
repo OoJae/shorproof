@@ -12,7 +12,9 @@
  *   "maxFeeBps": 100                          // refuse a relayer fee above this share of the amount
  * }
  *
- * The pool is pinned to Pool v2 on Robinhood Chain testnet. There is no mainnet setting.
+ * The pool is pinned to Pool v2 on Robinhood Chain testnet. There is no mainnet setting. For tests
+ * against a local fork only, $SHORPROOF_MCP_DEPLOYMENT may name a deployment JSON (e.g. a Pool v3
+ * deployed on the fork); it is refused unless the RPC is on localhost.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -40,6 +42,8 @@ export interface ServerConfig {
   mode: Mode;
   chainId: number;
   pool: Hex;
+  /** Pool v3: batch orders (place_order, list_orders, cancel_order). */
+  batch: boolean;
   deployBlock: bigint;
   quoter: Hex;
   assets: Asset[];
@@ -90,7 +94,28 @@ function deploymentRoutes(d: PoolDeployment, assets: Asset[]): Route[] {
   });
 }
 
-export function loadConfig(raw?: unknown): ServerConfig {
+/** A deployment from JSON (deployBlock as a decimal string), for local forks only. */
+export function parseDeployment(text: string): PoolDeployment {
+  const d = JSON.parse(text) as Record<string, unknown>;
+  const addr = (v: unknown, what: string): Hex => {
+    if (typeof v !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(v)) throw new Error(`deployment: ${what} is not an address`);
+    return v as Hex;
+  };
+  const swap = d.swap as { quoter: unknown; routes: unknown } | undefined;
+  const batch = d.batch as { hatch: unknown } | undefined;
+  if (!Array.isArray(d.assets) || !swap || !Array.isArray(swap.routes)) throw new Error("deployment: needs assets and swap routes");
+  return {
+    version: String(d.version),
+    chainId: Number(d.chainId),
+    pool: addr(d.pool, "pool"),
+    deployBlock: BigInt(String(d.deployBlock)),
+    assets: (d.assets as Record<string, unknown>[]).map((a) => ({ symbol: String(a.symbol), name: String(a.name ?? a.symbol), address: addr(a.address, "asset"), decimals: Number(a.decimals) })),
+    swap: { quoter: addr(swap.quoter, "quoter"), routes: swap.routes.map((r) => String(r) as Hex) },
+    ...(batch ? { batch: { hatch: addr(batch.hatch, "hatch") } } : {}),
+  };
+}
+
+export function loadConfig(raw?: unknown, deploymentOverride?: PoolDeployment): ServerConfig {
   const file = configPath();
   const j = (raw ?? (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {})) as Record<string, unknown>;
   const allowed = ["mode", "relayerUrl", "rpcUrl", "autoApproveUpTo", "autoApproveDailyUpTo", "maxSlippageBps", "maxFeeBps"];
@@ -100,7 +125,9 @@ export function loadConfig(raw?: unknown): ServerConfig {
   const mode = (j.mode ?? "agent") as Mode;
   if (mode !== "owner" && mode !== "agent") throw new Error(`${file}: mode must be "owner" or "agent"`);
 
-  const d = POOL_V2_TESTNET;
+  const envDeployment = process.env.SHORPROOF_MCP_DEPLOYMENT;
+  const d = deploymentOverride ?? (envDeployment ? parseDeployment(readFileSync(envDeployment, "utf8")) : POOL_V2_TESTNET);
+  if (d.chainId !== robinhoodTestnet.id) throw new Error("this build is testnet-only");
   const assets: Asset[] = d.assets.map((a) => ({ symbol: a.symbol, token: a.address.toLowerCase() as Hex, decimals: a.decimals }));
   const bySymbol = new Map(assets.map((a) => [a.symbol, a]));
 
@@ -129,20 +156,23 @@ export function loadConfig(raw?: unknown): ServerConfig {
   const url = (v: unknown, fallback: string, what: string) => {
     const s = String(v ?? fallback);
     const u = new URL(s);
-    const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+    const local = isLocal(s);
     if (u.protocol !== "https:" && !(local && u.protocol === "http:")) throw new Error(`${file}: ${what} must be https (or http on localhost)`);
     return s;
   };
 
+  const rpcUrl = url(process.env.SHORPROOF_RPC_URL ?? j.rpcUrl, robinhoodTestnet.rpcUrls.default.http[0]!, "rpcUrl");
+  if (envDeployment && !deploymentOverride && !isLocal(rpcUrl)) throw new Error("SHORPROOF_MCP_DEPLOYMENT is for local forks only (rpcUrl must be localhost)");
   return {
     mode,
     chainId: d.chainId,
     pool: d.pool.toLowerCase() as Hex,
+    batch: d.batch !== undefined,
     deployBlock: d.deployBlock,
     quoter: d.swap!.quoter.toLowerCase() as Hex,
     assets,
     routes: deploymentRoutes(d, assets),
-    rpcUrl: url(process.env.SHORPROOF_RPC_URL ?? j.rpcUrl, robinhoodTestnet.rpcUrls.default.http[0]!, "rpcUrl"),
+    rpcUrl,
     relayerUrl: url(process.env.SHORPROOF_RELAYER_URL ?? j.relayerUrl, "https://relay.shorproof.dev", "relayerUrl"),
     explorer: robinhoodTestnet.blockExplorers.default.url,
     autoApproveUpTo,
@@ -152,6 +182,11 @@ export function loadConfig(raw?: unknown): ServerConfig {
     ledgerPath: join(dirname(file), "auto-approved.json"),
     maxSlippageBps,
   };
+}
+
+function isLocal(url: string): boolean {
+  const h = new URL(url).hostname;
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
 }
 
 export const assetBySymbol = (c: ServerConfig, symbol: string): Asset | undefined => c.assets.find((a) => a.symbol === symbol);
