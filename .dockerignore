@@ -17,3 +17,9 @@ circuits/**/target/
 vectors/
 docs/
 marketing/
+
+# Wallet build inputs/outputs (fetched or generated; no image needs them).
+apps/web/dist/
+apps/web/public/bb/
+apps/web/public/crs/
+.vitest/

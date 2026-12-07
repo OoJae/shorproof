@@ -66,7 +66,11 @@ Intended setup: the static build at `app.shorproof.dev` on the same VPS as the s
 - It uploads to `/var/www/shorproof-app/releases/<sha>`, switches `current` atomically, and keeps three releases.
 - Caching: hashed `assets/` and the fixed CRS are immutable; `index.html`, the circuit and the bb.js WASM are revalidated on every load.
 - The config passes `nginx -t` on 1.18 and 1.27. Served through nginx 1.18 locally, the prover started cross-origin isolated on 10 threads with no console warnings.
-- Needs before going live: DNS records for `app` and `relay` (proxied by Cloudflare), the nginx site plus certificate, and a deployed relayer.
+- **Relayer:** `deploy/vps/deploy-relayer.sh <ssh-host>` ships `services/relayer/Dockerfile` as a container on `127.0.0.1:3311`.
+  - The container runs read-only, without capabilities, and limited to 256 MB.
+  - [nginx-relay.conf](../deploy/vps/nginx-relay.conf) sits in front of it: no access log, 64 KB bodies, and per-visitor limits of 6 relays and 60 info calls per minute (CORS preflights aren't counted). Its 429s carry CORS headers, so the app can show them.
+  - First run `--init-key`: it generates the relayer key on the server (`/etc/shorproof/relayer.env`, root-only) and prints just the address to fund with testnet ETH. The key never leaves the VPS.
+- Needs before going live: DNS records for `app` and `relay` (proxied by Cloudflare), both nginx sites plus certificates, and a funded relayer key.
 
 ## Known gaps
 - Pool v0 only, test tokens only. Swaps and the emergency layer come with Pool v1.
