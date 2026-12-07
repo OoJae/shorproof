@@ -79,12 +79,12 @@ pqauth status --dir ~/pqauth --authorizer 0x… --rpc …
 
 ## Rollout
 
-Testnet, proposed:
-1. After Pool v2's routes are applied (window opens 2026-12-09 14:11 UTC; that call still needs today's owner key), the founder runs `pqauth keygen` on a machine they control.
+Testnet, planned:
+1. After Pool v2's routes are applied (window opens 2026-12-09 14:11 UTC; that call still needs today's owner key), generate the key with `pqauth keygen` on an offline machine.
 2. Deploy `PQAuthorizer(root, pubSeed, height)`.
 3. `pool.transferOwnership(authorizer)`, then a signed `acceptOwnership()` through `execute`.
 
-From then on, every owner action is a `pqauth sign` plus a submission. **This handover is not reversible without a signature from the new key**, so it waits for an explicit go-ahead.
+From then on, every owner action is a `pqauth sign` plus a submission. **The handover can't be undone without a signature from the new key.**
 
 **Not covered yet:**
 - The guardian is still an ordinary account. It can only restrict (pause for at most 7 days, cancel, remove routes), so losing it costs liveness, not funds.

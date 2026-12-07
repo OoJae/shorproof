@@ -342,4 +342,4 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
 
 ## Not built yet
 - The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
-- Pool v3 on testnet: the script is ready, but deploying needs a go-ahead.
+- Pool v3 on testnet: the deploy script is ready; v3 isn't deployed yet.

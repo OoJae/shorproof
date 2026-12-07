@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.30;
 
 /// @notice Interface of the bb-generated ZK UltraHonk verifiers (reverts or returns false on failure).

@@ -61,3 +61,6 @@ Copy `.env.example` to `.env`. Never commit `.env` or any key.
 ## Guardrails
 - Never market v1 as "quantum-safe funds".
 - $SHOR never governs verifiers, canaries, guardians or caps. No profit, yield, buyback or revenue-share promises.
+
+## License
+Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). The license covers the code, not the Shorproof name, logo or brand marks: forks must use their own.

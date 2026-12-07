@@ -132,7 +132,7 @@ Including the pool address means a hatch claim in one pool reveals nothing that 
 6. **Then switch the web wallet** to v2 (per-pool keys, v2 addresses, swaps). Not before: the wallet build carries the v2 joinsplit circuit, which v1's verifier rejects. Its keys follow `KEY_SCOPE` (apps/web/src/lib/config.ts), which is built from the deployment's pool, so pointing `CURRENT_TESTNET_POOL` at v2 switches keys and addresses with it.
    - **Ready:** the swap tab, the v2 circuits (`apps/web/public/circuits/`, pinned for pool `v2`) and the relayer receipt checks are built and fork-tested ([WEB.md](WEB.md#trying-swaps-on-a-fork)).
    - **The switch:** set `CURRENT_TESTNET_POOL = POOL_V2_TESTNET` in `packages/chain/src/deployments.ts`, commit, run `deploy/vps/deploy-app.sh`. Until then the script refuses to build (the circuits are pinned for v2, the target is v1), and the app itself refuses to start on a mismatch.
-   - **v1 balances:** the v2 app can't see v1 notes (other keys, other pool). v1 holds 13 notes, mostly our own test runs. Before switching, decide how remaining holders withdraw, e.g. keep the last v1 release reachable at its own hostname (a DNS change, so it needs approval).
+   - **v1 balances:** the v2 app can't see v1 notes (other keys, other pool). v1 holds 13 notes, mostly our own test runs. How remaining holders withdraw after the switch is still open; one option is keeping the last v1 build at its own hostname.
 
 The test pools are deliberately shallow: about 2 shares of each stock per side, full range. Anyone can move their price for almost nothing, so every swap must take `minAmountOut` from a fresh quote (`quoteExactIn`, then `minOutForSlippage`). Policy caps bound what an agent can lose. Mainnet routes must point at deep pools.
 

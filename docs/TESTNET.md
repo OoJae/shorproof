@@ -2,6 +2,8 @@
 
 Explorer: `https://explorer.testnet.chain.robinhood.com`. Deployer/owner `0x1fdA0DfaAA7a992e10df5cAd7dDB876d58249899` (testnet-only key in `.env`).
 
+**Verifying source on an explorer:** every contract listed here was compiled with `SPDX-License-Identifier: UNLICENSED` headers. The repo moved to Apache-2.0 headers afterwards, and that changes the metadata hash at the end of the compiled bytecode. To verify a deployed contract, use the sources from commit `9c4a33d` or earlier.
+
 ## Pool v2 (deployed, routes pending), 2026-12-07
 v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapAdapter`, route allowlist, agent policy notes with epoch tickets, and per-pool keys. Spec: [SWAP.md](SWAP.md). Machine-readable record: `deployments/testnet-pool-v2.json`.
 
@@ -126,7 +128,7 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 | Shield 0.5 TSLA to account C | [0x37a7113c…](https://explorer.testnet.chain.robinhood.com/tx/0x37a7113ca651f3e57f88926babdfb843fbd38fc4cc6fb48c6e4e98f794c5f824) | deposit wallet | 931,615 | |
 | Withdraw 0.1 TSLA from C to a fresh address, **under the production CSP** | [0xe9c24cec…](https://explorer.testnet.chain.robinhood.com/tx/0xe9c24cec3e6e754df5e34b0d0d80e6fced992c8100cdf731e720e11b98aa60c8) | **relayer** | 4,658,893 | Proved in 0.38 s. Production build served with the production headers; no CSP violations, and no requests except our origin, the RPC and the relayer |
 
-## What v1 does NOT do yet (be honest about this in public)
+## What v1 does NOT do yet
 - **No private swaps on v1.** Shield, private send and withdraw only. Swaps are in Pool v2 (above).
 - **One relayer, and we run it.** It sees the sender's IP address (as does Cloudflare in front of it) and the withdrawal it submits, but not which deposit is being spent. With few users, timing and amounts can still link deposits to withdrawals.
 - **The indexer isn't deployed.** The wallet rebuilds the tree from chain logs itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.

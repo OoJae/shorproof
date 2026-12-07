@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: UNLICENSED
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.30;
 
 /// Minimal ERC20 for tests. `feeBps` > 0 makes it a fee-on-transfer token (must be rejected).
