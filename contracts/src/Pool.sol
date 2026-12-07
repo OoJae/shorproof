@@ -7,14 +7,19 @@ import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IERC20Minimal} from "./interfaces/IERC20Minimal.sol";
 import {IPoolBound, ROLE_VERIFIER_REGISTRY, ROLE_CANARIES, ROLE_HATCH} from "./interfaces/IPoolEmergency.sol";
 import {VerifierRegistry} from "./verifiers/VerifierRegistry.sol";
+import {ISwapAdapter} from "./interfaces/ISwapAdapter.sol";
 
-/// @title Shorproof shielded pool (v1: shield + joinsplit behind the emergency layer)
+/// @title Shorproof shielded pool (v2: shield, joinsplit and private swaps behind the emergency layer)
 /// @notice Notes are hash commitments in a Poseidon2 tree. Spending needs a ZK proof of knowledge of
 ///         a hash preimage (no ECDSA inside the pool). Amounts are RAW token units (`balanceOf`), which
 ///         stock splits never change; apps multiply by `uiMultiplier` only for display.
 ///
 ///         Emergency layer (see docs/EMERGENCY.md):
-///         - Verifiers live in a VerifierRegistry (14-day timelock) and are read on every `transact`.
+///         - Verifiers and the swap adapter live in a VerifierRegistry (14-day timelock) and are read
+///           on every `transact` / `swap`.
+///         - Swaps (docs/SWAP.md) go only through allowlisted routes (adding one waits LOOSEN_DELAY),
+///           draw their input from the outflow bucket like a withdrawal, and complete the output
+///           note on-chain from the measured amount, like a deposit.
 ///         - Per-asset TVL cap (deposits) and outflow token bucket (withdrawals + fees). Tightening
 ///           applies at once, loosening waits LOOSEN_DELAY and expires GRACE_PERIOD later if not
 ///           applied. The bucket can never be throttled below an exit floor tied to the asset's
@@ -35,6 +40,10 @@ contract Pool is PoseidonMerkleTree {
     uint256 internal constant P = Poseidon2.P;
     uint256 internal constant T_CM = 0x53500004;
     bytes32 public constant JOINSPLIT = "JOINSPLIT";
+    bytes32 public constant SWAP = "SWAP";
+    bytes32 public constant SWAP_ADAPTER = "SWAP_ADAPTER";
+    /// @notice Ticket epochs are UTC days: agent policies allow so many swaps per epoch.
+    uint256 public constant EPOCH = 1 days;
 
     /// @notice Longest single guardian pause.
     uint256 public constant MAX_PAUSE = 7 days;
@@ -95,6 +104,25 @@ contract Pool is PoseidonMerkleTree {
         bytes[2] encryptedOutputs; // note ciphertexts for the two outputs (bound via ext_hash)
     }
 
+    /// @notice One private swap. Field order mirrors circuits/swap public inputs.
+    struct SwapTx {
+        bytes proof;
+        uint256 root;
+        uint256[2] nullifiers;
+        uint256 changeCommitment; // change note in tokenIn
+        uint256 outPartial; // private half of the output note; completed with the measured amount
+        address tokenIn;
+        address tokenOut;
+        uint128 amountIn;
+        uint128 minAmountOut;
+        uint128 fee; // in tokenIn, to `relayer`
+        bytes route; // adapter route, e.g. abi.encode(PoolKey); must be allowlisted
+        uint32 epoch; // block.timestamp / EPOCH
+        uint256 ticket; // one-time per-epoch ticket
+        address relayer;
+        uint64 deadline;
+    }
+
     VerifierRegistry public immutable registry;
     /// @notice The only address that may trigger the hatch without the delay (a proven canary break).
     address public immutable canaries;
@@ -108,6 +136,9 @@ contract Pool is PoseidonMerkleTree {
     mapping(address token => Bucket) public outflowBuckets;
     mapping(address token => PendingAsset) public pendingAssets;
     mapping(uint256 nullifier => bool) public nullifierSpent;
+    mapping(uint256 ticket => bool) public ticketUsed;
+    mapping(bytes32 routeId => bool) public routeAllowed;
+    mapping(bytes32 routeId => uint64) public routeEta; // queued addition (0 = none)
     uint256 private _locked = 1;
 
     // One slot, read by every shield/transact.
@@ -135,6 +166,23 @@ contract Pool is PoseidonMerkleTree {
     event Unshielded(
         address indexed token, address indexed recipient, uint256 amount, address relayer, uint256 fee
     );
+    event Swapped(
+        uint256 indexed firstLeafIndex,
+        uint256[2] nullifiers,
+        uint256 changeCommitment,
+        uint256 outCommitment,
+        address indexed tokenIn,
+        address indexed tokenOut,
+        uint256 amountIn,
+        uint256 amountOut,
+        address relayer,
+        uint256 fee,
+        uint256 ticket,
+        bytes32 routeId
+    );
+    event RouteQueued(bytes32 indexed routeId, bytes route, uint256 eta);
+    event RouteAllowed(bytes32 indexed routeId, bytes route);
+    event RouteRemoved(bytes32 indexed routeId, address by);
     event AssetConfigured(address indexed token, bool shieldEnabled, uint128 cap);
     event OutflowLimitSet(address indexed token, uint128 capacity, uint128 refillPerSec);
     event AssetChangeQueued(
@@ -190,6 +238,12 @@ contract Pool is PoseidonMerkleTree {
     error NothingQueued();
     error TooEarly();
     error ChangeExpired();
+    error SameToken();
+    error RouteNotAllowed();
+    error WrongEpoch();
+    error TicketUsed();
+    error AdapterMisbehaved();
+    error InsufficientOutput();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -317,6 +371,136 @@ contract Pool is PoseidonMerkleTree {
     /// @notice The live JOINSPLIT verifier (v0 exposed it as an immutable; kept for tooling).
     function joinsplitVerifier() external view returns (IVerifier) {
         return registry.verifier(JOINSPLIT);
+    }
+
+    // ---------------------------------------------------------------- swap
+
+    /// @notice Private swap (docs/SWAP.md). Anyone may submit; relayer and deadline are bound via
+    ///         ext_hash, everything else is a public input of the proof. `amountIn + fee` leaves the
+    ///         pool, so it is drawn from tokenIn's outflow bucket before the proof is checked; the
+    ///         output re-enters like a deposit (tokenOut must be open for deposits, under its cap).
+    function swap(SwapTx calldata s) external nonReentrant returns (uint256 amountOut) {
+        bytes32 routeId = _checkSwap(s);
+        _consumeOutflow(s.tokenIn, uint256(s.amountIn) + s.fee);
+        if (!registry.verifier(SWAP).verify(s.proof, _swapPublicInputs(s, routeId))) revert InvalidProof();
+        nullifierSpent[s.nullifiers[0]] = true;
+        nullifierSpent[s.nullifiers[1]] = true;
+        ticketUsed[s.ticket] = true;
+
+        amountOut = _executeSwap(s);
+        uint256 acc = uint256(assets[s.tokenOut].accounted) + amountOut;
+        if (acc > assets[s.tokenOut].cap || acc > type(uint112).max) revert CapExceeded();
+        assets[s.tokenOut].accounted = uint112(acc);
+
+        _insertSwapOutputs(s, amountOut, routeId);
+        if (s.fee != 0) _safeTransfer(s.tokenIn, s.relayer, s.fee);
+    }
+
+    function _insertSwapOutputs(SwapTx calldata s, uint256 amountOut, bytes32 routeId) private {
+        uint256 outCm = Poseidon2.hash4(T_CM, s.outPartial, uint256(uint160(s.tokenOut)), amountOut);
+        uint256 first = _insertLeaf(s.changeCommitment);
+        _insertLeaf(outCm);
+        _updateRoot();
+        emit Swapped(
+            first,
+            s.nullifiers,
+            s.changeCommitment,
+            outCm,
+            s.tokenIn,
+            s.tokenOut,
+            s.amountIn,
+            amountOut,
+            s.relayer,
+            s.fee,
+            s.ticket,
+            routeId
+        );
+    }
+
+    function _checkSwap(SwapTx calldata s) private view returns (bytes32 routeId) {
+        _requireLive();
+        if (block.timestamp > s.deadline) revert Expired();
+        if (s.epoch != block.timestamp / EPOCH) revert WrongEpoch();
+        if (!isKnownRoot(s.root)) revert UnknownRoot();
+        if (s.tokenIn == s.tokenOut) revert SameToken();
+        if (!assets[s.tokenIn].listed) revert AssetNotListed();
+        if (!assets[s.tokenOut].shieldEnabled) revert ShieldDisabled();
+        if (s.amountIn == 0) revert ZeroAmount();
+        if (s.fee != 0 && s.relayer == address(0)) revert ZeroRelayer();
+        routeId = keccak256(s.route);
+        if (!routeAllowed[routeId]) revert RouteNotAllowed();
+        if (s.changeCommitment >= P || s.outPartial >= P || s.ticket >= P) revert NotInField();
+        for (uint256 i; i < 2; ++i) {
+            if (s.nullifiers[i] >= P) revert NotInField();
+            if (nullifierSpent[s.nullifiers[i]]) revert NullifierAlreadySpent();
+        }
+        if (ticketUsed[s.ticket]) revert TicketUsed();
+    }
+
+    /// @dev Send exactly amountIn to the adapter and measure both balances: the adapter must take
+    ///      nothing more and return at least minAmountOut of tokenOut. Runs under the reentrancy lock.
+    function _executeSwap(SwapTx calldata s) private returns (uint256 amountOut) {
+        address adapter = address(registry.verifier(SWAP_ADAPTER));
+        uint256 inBefore = IERC20Minimal(s.tokenIn).balanceOf(address(this));
+        uint256 outBefore = IERC20Minimal(s.tokenOut).balanceOf(address(this));
+        _safeTransfer(s.tokenIn, adapter, s.amountIn);
+        ISwapAdapter(adapter).swap(s.tokenIn, s.tokenOut, s.amountIn, s.route);
+        if (IERC20Minimal(s.tokenIn).balanceOf(address(this)) != inBefore - s.amountIn) revert AdapterMisbehaved();
+        amountOut = IERC20Minimal(s.tokenOut).balanceOf(address(this)) - outBefore;
+        if (amountOut == 0 || amountOut < s.minAmountOut) revert InsufficientOutput();
+    }
+
+    /// @notice keccak256(abi.encode(chainid, pool, relayer, deadline)) mod p. Mirrors the SDK.
+    function swapExtHash(address relayer, uint64 deadline) public view returns (uint256) {
+        return uint256(keccak256(abi.encode(block.chainid, address(this), relayer, deadline))) % P;
+    }
+
+    function _swapPublicInputs(SwapTx calldata s, bytes32 routeId) private view returns (bytes32[] memory pi) {
+        pi = new bytes32[](14);
+        pi[0] = bytes32(s.root);
+        pi[1] = bytes32(s.nullifiers[0]);
+        pi[2] = bytes32(s.nullifiers[1]);
+        pi[3] = bytes32(s.changeCommitment);
+        pi[4] = bytes32(s.outPartial);
+        pi[5] = bytes32(uint256(uint160(s.tokenIn)));
+        pi[6] = bytes32(uint256(uint160(s.tokenOut)));
+        pi[7] = bytes32(uint256(s.amountIn));
+        pi[8] = bytes32(uint256(s.minAmountOut));
+        pi[9] = bytes32(uint256(s.fee));
+        pi[10] = bytes32(uint256(routeId) % P);
+        pi[11] = bytes32(uint256(s.epoch));
+        pi[12] = bytes32(s.ticket);
+        pi[13] = bytes32(swapExtHash(s.relayer, s.deadline));
+    }
+
+    // ---------------------------------------------------------------- admin: swap routes
+
+    /// @notice Queue `route` for the allowlist; `applyRoute` installs it within
+    ///         [eta, eta + GRACE_PERIOD], eta = now + LOOSEN_DELAY. Re-queueing restarts the delay.
+    function queueRoute(bytes calldata route) external onlyOwner {
+        bytes32 id = keccak256(route);
+        uint256 eta = block.timestamp + LOOSEN_DELAY;
+        routeEta[id] = uint64(eta);
+        emit RouteQueued(id, route, eta);
+    }
+
+    function applyRoute(bytes calldata route) external onlyOwner {
+        bytes32 id = keccak256(route);
+        uint256 eta = routeEta[id];
+        if (eta == 0) revert NothingQueued();
+        if (block.timestamp < eta) revert TooEarly();
+        if (block.timestamp > eta + GRACE_PERIOD) revert ChangeExpired();
+        delete routeEta[id];
+        routeAllowed[id] = true;
+        emit RouteAllowed(id, route);
+    }
+
+    /// @notice Remove a route, or drop its queued addition. Owner or guardian (restrict-only).
+    function removeRoute(bytes32 routeId) external {
+        if (msg.sender != owner && msg.sender != guardian) revert NotOwnerOrGuardian();
+        delete routeEta[routeId];
+        routeAllowed[routeId] = false;
+        emit RouteRemoved(routeId, msg.sender);
     }
 
     // ---------------------------------------------------------------- outflow rate limit

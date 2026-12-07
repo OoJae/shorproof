@@ -40,3 +40,11 @@ impl Note {
 pub fn nullifier(nk: Field, cm: Field, position: u32) -> Field {
     Poseidon2::hash([T_NF, nk, cm, position as Field], 4)
 }
+
+/// Randomness of a swap's outputs (i = 0 change, 1 output), fixed by the spender's nk and the
+/// first nullifier. Enforced in the swap circuit, so whoever holds the note key (including an
+/// owner who derived an agent's key) can always find and open swap outputs: an agent can't
+/// strand them behind randomness only it knows.
+pub fn swap_rho(nk: Field, nf0: Field, i: Field) -> Field {
+    Poseidon2::hash([crate::domains::T_SWAP_RHO, nk, nf0, i], 4)
+}

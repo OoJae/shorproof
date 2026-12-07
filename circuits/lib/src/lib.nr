@@ -10,4 +10,5 @@ pub mod domains;
 pub mod keys;
 pub mod note;
 pub mod merkle;
+pub mod policy;
 mod vectors;

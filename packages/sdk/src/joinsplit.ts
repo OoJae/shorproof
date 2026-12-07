@@ -9,7 +9,8 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { concatBytes } from "@noble/hashes/utils.js";
 import { FIELD_MODULUS } from "./crypto/poseidon2";
-import { MAX_VALUE, type Note, noteCommitment, nullifier, type SpendingKeys } from "./notes";
+import { deriveKeys, MAX_VALUE, type Note, noteCommitment, nullifier, type SpendingKeys } from "./notes";
+import { policyHash } from "./policy";
 import { type MerkleTree, TREE_DEPTH, zeroHashes } from "./tree";
 
 export type Hex = `0x${string}`;
@@ -37,6 +38,8 @@ export interface JoinsplitRequest {
   publicOut: bigint;
   fee: bigint;
   ext: ExtContext;
+  /** Spending agent notes (the owner's revoke path): the owner's spend key and the policy params hash. */
+  owner?: { ownerSk: bigint; paramsHash: bigint };
 }
 
 export interface JoinsplitPublic {
@@ -94,12 +97,17 @@ export function buildJoinsplit(req: JoinsplitRequest): {
 
   const root = tree.root();
   const zeros = zeroHashes(TREE_DEPTH).slice(0, TREE_DEPTH);
+  const inPolicy = inputs[0].note.policyHash;
+  if (inPolicy !== 0n) {
+    if (!req.owner) throw new Error("these are agent notes: only the owner can spend them here (pass owner)");
+    if (policyHash(deriveKeys(req.owner.ownerSk).npk, req.owner.paramsHash) !== inPolicy) throw new Error("owner key doesn't match the notes' policy");
+  }
   const nfs: bigint[] = [];
   const paths: bigint[][] = [];
   let totalIn = 0n;
   for (const { note, position } of inputs) {
     if (note.npk !== keys.npk) throw new Error("input note is not owned by these keys");
-    if (note.policyHash !== 0n) throw new Error("joinsplit spends owner notes only (policy 0)");
+    if (note.policyHash !== inPolicy) throw new Error("inputs carry different policies");
     if (note.asset !== asset) throw new Error("mixed assets");
     if (!Number.isInteger(position) || position < 0 || position >= 2 ** TREE_DEPTH) throw new Error("bad position");
     const cm = noteCommitment(note);
@@ -151,6 +159,9 @@ export function buildJoinsplit(req: JoinsplitRequest): {
     out_values: outputs.map((o) => d(o.value)),
     out_rhos: outputs.map((o) => f(o.rho)),
     out_policies: outputs.map((o) => f(o.policyHash)),
+    in_policy: f(inPolicy),
+    owner_sk: f(inPolicy === 0n ? 0n : req.owner!.ownerSk),
+    params_hash: f(inPolicy === 0n ? 0n : req.owner!.paramsHash),
   };
   const tomlValue = (v: NoirInputs[string]): string =>
     typeof v === "string" ? `"${v}"` : `[${(v as (string | string[])[]).map((x) => tomlValue(x)).join(", ")}]`;

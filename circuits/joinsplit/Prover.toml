@@ -15,3 +15,6 @@ out_npks = ["0x23089ae136d3533ac1debec555d7d53474c7a9e05a89617907b32b07acfb87c9"
 out_values = ["60000000000000000000", "30000000000000000000"]
 out_rhos = ["0xcc", "0xdd"]
 out_policies = ["0x0", "0x0"]
+in_policy = "0x0"
+owner_sk = "0x0"
+params_hash = "0x0"

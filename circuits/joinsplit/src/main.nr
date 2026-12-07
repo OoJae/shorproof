@@ -10,8 +10,12 @@
 //!   asset, public_out, fee — token movements the contract executes
 //!   ext_hash        — keccak(recipient, relayer, deadline, chainId, pool) mod p, binds the
 //!                     proof to exactly one execution context (no front-running/replay)
+//!
+//! Inputs may be agent notes (policy_hash != 0) only if the prover also knows the OWNER's key
+//! named in the policy: that's how an owner revokes an agent. The agent itself, which knows only
+//! the note key, can never spend through here (docs/SWAP.md).
 
-use shorproof_lib::{keys, merkle, note::{Note, nullifier}};
+use shorproof_lib::{keys, merkle, note::{Note, nullifier}, policy::policy_hash};
 
 pub global DEPTH: u32 = 32;
 
@@ -33,17 +37,22 @@ fn main(
     out_values: [u128; 2],
     out_rhos: [Field; 2],
     out_policies: [Field; 2],
+    in_policy: Field,
+    owner_sk: Field,
+    params_hash: Field,
 ) {
     // Bind the execution context (non-zero w.o.p. since it's a hash).
     assert(ext_hash != 0, "ext_hash");
+    if in_policy != 0 {
+        assert(policy_hash(keys::note_public_key(owner_sk), params_hash) == in_policy, "policy owner");
+    }
 
     let npk = keys::note_public_key(sk);
     let nk = keys::nullifier_key(sk);
 
     let mut total_in: Field = 0;
     for i in 0..2 {
-        // Owner notes only (policy 0): agent sub-account notes are spent via agent_swap.
-        let n = Note { npk, asset, value: in_values[i], rho: in_rhos[i], policy_hash: 0 };
+        let n = Note { npk, asset, value: in_values[i], rho: in_rhos[i], policy_hash: in_policy };
         let cm = n.commitment();
         // Zero-value inputs are padding: membership is skipped, but they still produce a
         // real nullifier, so the same padding note can't be reused to fake anything.
@@ -127,6 +136,10 @@ fn fixture() -> Fixture {
 }
 
 fn run(f: Fixture, public_out: u128, fee: u128) {
+    run_with_policy(f, public_out, fee, 0, 0, 0);
+}
+
+fn run_with_policy(f: Fixture, public_out: u128, fee: u128, in_policy: Field, owner_sk: Field, params_hash: Field) {
     main(
         f.root,
         f.nullifiers,
@@ -144,6 +157,9 @@ fn run(f: Fixture, public_out: u128, fee: u128) {
         f.out_values,
         f.out_rhos,
         [0, 0],
+        in_policy,
+        owner_sk,
+        params_hash,
     );
 }
 
@@ -199,4 +215,37 @@ fn rejects_tampered_output() {
     let mut f = fixture();
     f.out_values = [61, 29]; // same total, different split than committed
     run(f, 7, 3);
+}
+
+/// The fixture's notes re-made as agent notes (agent key 0x1234) under a policy owned by 0x5555.
+fn agent_fixture(owner_sk: Field, params: Field) -> (Fixture, Field) {
+    let mut f = fixture();
+    let p = policy_hash(keys::note_public_key(owner_sk), params);
+    let npk = keys::note_public_key(f.sk);
+    let nk = keys::nullifier_key(f.sk);
+    let zeros: [Field; DEPTH] = merkle::zero_hashes();
+    let n0 = Note { npk, asset: f.asset, value: 100, rho: 0xaa, policy_hash: p };
+    let n1 = Note { npk, asset: f.asset, value: 0, rho: 0xbb, policy_hash: p };
+    f.root = merkle::compute_root(n0.commitment(), 0, zeros);
+    f.nullifiers = [nullifier(nk, n0.commitment(), 0), nullifier(nk, n1.commitment(), 1)];
+    (f, p)
+}
+
+#[test]
+fn owner_moves_agent_notes_out() {
+    let (f, p) = agent_fixture(0x5555, 0xabc);
+    run_with_policy(f, 7, 3, p, 0x5555, 0xabc);
+}
+
+#[test(should_fail_with = "policy owner")]
+fn agent_cannot_spend_its_notes_here() {
+    // The agent knows its note key (0x1234) but not the owner's: any owner key it tries fails.
+    let (f, p) = agent_fixture(0x5555, 0xabc);
+    run_with_policy(f, 7, 3, p, 0x1234, 0xabc);
+}
+
+#[test(should_fail_with = "membership")]
+fn agent_notes_cannot_pass_as_owner_notes() {
+    let (f, _) = agent_fixture(0x5555, 0xabc);
+    run(f, 7, 3); // in_policy = 0: the commitments differ, so membership fails
 }

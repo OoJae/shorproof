@@ -202,6 +202,8 @@ abstract contract V1Fixture is Test {
         (uint256[32] memory path,) = _pathAndRoot(position);
         n = Hatch.NoteOpening({
             sk: sk,
+            ownerSk: 0,
+            paramsHash: 0,
             asset: address(token),
             value: value,
             rho: rho,

@@ -392,3 +392,74 @@ contract HatchProRataTest is V1Fixture {
         if (total <= bal) assertEq(paid, total, "solvent pool pays in full");
     }
 }
+
+/// Agent sub-account notes (policyHash != 0, docs/SWAP.md): only the owner named in the policy can
+/// claim them in the hatch; the agent, which knows the note key, cannot.
+contract HatchAgentNotesTest is V1Fixture {
+    uint256 constant T_POLICY = 0x53500008;
+    uint256 constant OWNER_SK = 0x5555;
+    uint256 constant AGENT_SK = 0x7777;
+    uint256 constant PARAMS = 0xabc;
+    uint256 constant RHO = 0x42;
+    uint128 constant VALUE = 20e18;
+    address ownerWallet = makeAddr("owner");
+    address agentWallet = makeAddr("agent");
+    bytes32 constant SALT = keccak256("salt");
+    uint256 t0;
+
+    function _policy(uint256 ownerSk) internal pure returns (uint256) {
+        return Poseidon2.hash3(T_POLICY, _npk(ownerSk), PARAMS);
+    }
+
+    function _agentCm() internal view returns (uint256) {
+        uint256 partialNote = Poseidon2.hash4(T_PNOTE, _npk(AGENT_SK), RHO, _policy(OWNER_SK));
+        return Poseidon2.hash4(T_CM, partialNote, uint256(uint160(address(token))), VALUE);
+    }
+
+    function setUp() public {
+        _deployMockSystem(makeAddr("pool"), Canaries(payable(address(0))));
+        _shieldNote(0x1111, 0x1, 50e18); // leaf 0: funds in the pool
+        _forgeTx(1, _agentCm(), 0, 0, address(0)); // leaves 1, 2: the agent note (as a swap would make it)
+        _triggerHatchByGovernance();
+        t0 = block.timestamp;
+    }
+
+    function _agentOpening(uint256 ownerSk) internal view returns (Hatch.NoteOpening memory n) {
+        (uint256[32] memory path,) = _pathAndRoot(1);
+        n = Hatch.NoteOpening({
+            sk: AGENT_SK,
+            ownerSk: ownerSk,
+            paramsHash: PARAMS,
+            asset: address(token),
+            value: VALUE,
+            rho: RHO,
+            policyHash: _policy(OWNER_SK),
+            position: 1,
+            path: path
+        });
+    }
+
+    function test_ownerClaimsAgentNote() public {
+        uint256 nf = _nf(AGENT_SK, _agentCm(), 1);
+        hatch.commit(_claimCommitment(OWNER_SK, nf, ownerWallet, SALT));
+        vm.warp(t0 + hatch.COMMIT_WINDOW());
+        assertEq(hatch.reveal(_agentOpening(OWNER_SK), ownerWallet, SALT), nf);
+        (address recipient,,,,) = hatch.claims(nf);
+        assertEq(recipient, ownerWallet);
+    }
+
+    function test_agentCannotClaimWithItsOwnKey() public {
+        uint256 nf = _nf(AGENT_SK, _agentCm(), 1);
+        hatch.commit(_claimCommitment(AGENT_SK, nf, agentWallet, SALT));
+        vm.warp(t0 + hatch.COMMIT_WINDOW());
+        // The claim key for an agent note is the owner's key, so the agent's commitment doesn't count.
+        vm.expectRevert(Hatch.NoCommit.selector);
+        hatch.reveal(_agentOpening(OWNER_SK), agentWallet, SALT);
+    }
+
+    function test_wrongOwnerKeyRejected() public {
+        vm.warp(t0 + hatch.COMMIT_WINDOW());
+        vm.expectRevert(Hatch.NotPolicyOwner.selector);
+        hatch.reveal(_agentOpening(0x6666), agentWallet, SALT);
+    }
+}

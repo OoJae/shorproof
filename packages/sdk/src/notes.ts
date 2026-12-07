@@ -17,6 +17,10 @@ export const DOMAIN = {
   NF: 0x53500005n,
   NODE: 0x53500006n,
   PNOTE: 0x53500007n,
+  POLICY: 0x53500008n,
+  PARAMS: 0x53500009n,
+  TICKET: 0x5350000an,
+  SWAP_RHO: 0x5350000bn,
 } as const;
 
 export const MAX_VALUE = (1n << 128n) - 1n;
@@ -59,6 +63,10 @@ export const noteCommitment = (n: Note): bigint =>
 
 export const nullifier = (nk: bigint, cm: bigint, position: number | bigint): bigint =>
   poseidon2Hash([DOMAIN.NF, nk, cm, BigInt(position)]);
+
+/** Randomness of a swap's outputs (i = 0 change, 1 output); the swap circuit enforces it. */
+export const swapRho = (nk: bigint, nf0: bigint, i: 0 | 1): bigint =>
+  poseidon2Hash([DOMAIN.SWAP_RHO, nk, nf0, BigInt(i)]);
 
 /** An EVM address as a field element (what the circuit's `asset` public input holds). */
 export const assetField = (address: string): bigint => {

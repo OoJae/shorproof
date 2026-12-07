@@ -1,0 +1,8 @@
+[package]
+name = "swap"
+type = "bin"
+authors = ["shorproof"]
+compiler_version = ">=1.0.0"
+
+[dependencies]
+shorproof_lib = { path = "../lib" }

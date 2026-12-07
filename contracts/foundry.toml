@@ -8,7 +8,10 @@ evm_version = "cancun"
 optimizer = true
 optimizer_runs = 200
 via_ir = false
-fs_permissions = [{ access = "read", path = "./test/fixtures" }, { access = "read", path = "../vectors" }, { access = "read", path = "./src/verifiers/generated" }]
+# Robinhood Chain (ArbOS) allows 96 KB contracts (eth_estimateGas: "code size 98305 limit 98304").
+# Pool v2 is ~29 KB, so tests must use the chain's limit, not Ethereum's 24 KB.
+code_size_limit = 98304
+fs_permissions = [{ access = "read", path = "./test/fixtures" }, { access = "read", path = "../vectors" }, { access = "read", path = "./src/verifiers/generated" }, { access = "read", path = "./test/fixtures/v4" }]
 
 [rpc_endpoints]
 robinhood_testnet = "https://rpc.testnet.chain.robinhood.com"

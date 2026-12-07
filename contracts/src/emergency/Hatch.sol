@@ -56,10 +56,17 @@ contract Hatch {
     uint256 internal constant T_NF = 0x53500005;
     uint256 internal constant T_NODE = 0x53500006;
     uint256 internal constant T_PNOTE = 0x53500007;
+    uint256 internal constant T_POLICY = 0x53500008;
 
-    /// @notice Everything needed to recompute a note's leaf and nullifier.
+    /// @notice Everything needed to recompute a note's leaf and nullifier. For an agent note
+    ///         (policyHash != 0) the claim also needs the OWNER's key and the policy's params hash:
+    ///         policyHash = P2(T_POLICY, npk(ownerSk), paramsHash). The owner's key, not the agent's,
+    ///         is then the claim key in the commitment, so an agent can't claim its sub-account's
+    ///         notes to itself (docs/SWAP.md). Owner notes leave both fields 0.
     struct NoteOpening {
         uint256 sk;
+        uint256 ownerSk;
+        uint256 paramsHash;
         address asset;
         uint128 value;
         uint256 rho;
@@ -114,6 +121,7 @@ contract Hatch {
     error NoClaim();
     error AlreadyPaid();
     error AlreadyFinalized();
+    error NotPolicyOwner();
 
     modifier nonReentrant() {
         if (_locked != 1) revert Reentrancy();
@@ -128,7 +136,8 @@ contract Hatch {
 
     // ---------------------------------------------------------------- 1. commit
 
-    /// @notice Record keccak256(abi.encode(sk, nf, recipient, salt)) during the commit window. Use a
+    /// @notice Record keccak256(abi.encode(claimKey, nf, recipient, salt)) during the commit window,
+    ///         claimKey = sk for owner notes and the owner's sk for agent notes. Use a
     ///         fresh random salt per commitment (the hash is public and sk-dependent).
     function commit(bytes32 commitment) external {
         uint256 t0 = _triggeredAt();
@@ -155,7 +164,8 @@ contract Hatch {
 
         nf = nullifierOf(n);
         if (pool.nullifierSpent(nf)) revert NullifierSpent();
-        uint256 ct = commitTime[keccak256(abi.encode(n.sk, nf, recipient, salt))];
+        uint256 claimKey = n.policyHash == 0 ? n.sk : n.ownerSk;
+        uint256 ct = commitTime[keccak256(abi.encode(claimKey, nf, recipient, salt))];
         if (ct == 0 || ct >= revealStart) revert NoCommit(); // (commit() already enforces < revealStart)
 
         Claim storage c = claims[nf];
@@ -183,6 +193,11 @@ contract Hatch {
     function nullifierOf(NoteOpening calldata n) public view returns (uint256 nf) {
         if (n.sk >= P || n.rho >= P || n.policyHash >= P) revert NotInField();
         if (n.value == 0) revert ZeroValue();
+        if (n.policyHash != 0) {
+            if (n.ownerSk >= P || n.paramsHash >= P) revert NotInField();
+            uint256 ownerNpk = Poseidon2.hash2(T_NPK, Poseidon2.hash2(T_AUTH, n.ownerSk));
+            if (Poseidon2.hash3(T_POLICY, ownerNpk, n.paramsHash) != n.policyHash) revert NotPolicyOwner();
+        }
         uint256 npk = Poseidon2.hash2(T_NPK, Poseidon2.hash2(T_AUTH, n.sk));
         uint256 partialNote = Poseidon2.hash4(T_PNOTE, npk, n.rho, n.policyHash);
         uint256 cm = Poseidon2.hash4(T_CM, partialNote, uint256(uint160(n.asset)), n.value);
