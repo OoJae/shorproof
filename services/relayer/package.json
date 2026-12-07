@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Submits Shorproof joinsplits on users' behalf so their wallets never appear in spending transactions.",
+  "description": "Submits Shorproof joinsplits, swaps and batch orders on users' behalf so their wallets never appear in spending transactions, and settles batch auctions as a solver.",
   "scripts": {
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@aztec/bb.js": "5.3.0",
+    "@noir-lang/noir_js": "1.0.0",
     "@shorproof/chain": "workspace:*",
     "@shorproof/sdk": "workspace:*",
     "viem": "2.58.10"

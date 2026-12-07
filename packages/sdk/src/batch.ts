@@ -9,8 +9,9 @@
  * (circuits/batch, `buildSettlement`). The output of every order, filled or refunded, completes
  * out_partial = P2(T_PNOTE, npk, P2(T_SWAP_RHO, nk, nf_0, 1), policy), so it belongs to the owner.
  */
+import { openNote, sealNote } from "./crypto/kem";
 import { FIELD_MODULUS, poseidon2Hash } from "./crypto/poseidon2";
-import type { Hex, NoirInputs, SpendInput } from "./joinsplit";
+import { bytesToHex, hexToBytes, type Hex, type NoirInputs, type SpendInput } from "./joinsplit";
 import { completeCommitment, type SpendingKeys } from "./notes";
 import type { AgentPolicy } from "./policy";
 import { buildSwap, swapExtHash } from "./swap";
@@ -56,6 +57,45 @@ export function openOrderHint(nk: bigint, nf0: bigint, hint: bigint): { amountIn
   const minOut = packed / MAX_ORDER_AMOUNT;
   if (minOut >= MAX_ORDER_AMOUNT || amountIn === 0n || minOut === 0n) return null;
   return { amountIn, minOut };
+}
+
+// ------------------------------------------------------------------ openings for the solver
+
+/** outPartial | side | amountIn | minOut | fee, 32 bytes each. */
+export const ORDER_OPENING_BYTES = 160;
+
+const word32 = (x: bigint): Uint8Array => hexToBytes(x.toString(16).padStart(64, "0"));
+
+export function encodeOrderOpening(o: OrderOpening): Uint8Array {
+  const out = new Uint8Array(ORDER_OPENING_BYTES);
+  [o.outPartial, o.side ? 1n : 0n, o.amountIn, o.minOut, o.fee].forEach((x, i) => out.set(word32(x), 32 * i));
+  return out;
+}
+
+/** Null unless every field is canonical: a field element, a 0/1 side and amounts below 2^112. */
+export function decodeOrderOpening(b: Uint8Array): OrderOpening | null {
+  if (b.length !== ORDER_OPENING_BYTES) return null;
+  const w = (i: number) => BigInt(bytesToHex(b.subarray(32 * i, 32 * i + 32)));
+  const [outPartial, side, amountIn, minOut, fee] = [0, 1, 2, 3, 4].map(w) as [bigint, bigint, bigint, bigint, bigint];
+  if (outPartial >= FIELD_MODULUS || side > 1n) return null;
+  if (amountIn === 0n || minOut === 0n || amountIn >= MAX_ORDER_AMOUNT || minOut >= MAX_ORDER_AMOUNT || fee >= MAX_ORDER_AMOUNT) return null;
+  return { outPartial, side: side === 1n, amountIn, minOut, fee };
+}
+
+/**
+ * Seal an order's opening to a solver's X-Wing key (RelayerInfo.solver.kemPublicKey), bound to the
+ * order commitment. Only that solver can read it; nothing about it goes on-chain. Never send an
+ * opening any other way: over TLS alone it is open to harvest-now-decrypt-later.
+ */
+export const sealOrderOpening = (solverKemPublicKey: Uint8Array, o: OrderOpening): Uint8Array =>
+  sealNote(solverKemPublicKey, encodeOrderOpening(o), word32(orderCommitment(o)));
+
+/** The opening in `sealed`, if it decrypts with the solver key AND hashes to `commitment`. */
+export function openSealedOrder(solverKemSecretKey: Uint8Array, sealed: Uint8Array, commitment: bigint): OrderOpening | null {
+  if (commitment <= 0n || commitment >= FIELD_MODULUS) return null;
+  const pt = openNote(solverKemSecretKey, sealed, word32(commitment));
+  const o = pt ? decodeOrderOpening(pt) : null;
+  return o && orderCommitment(o) === commitment ? o : null;
 }
 
 // ------------------------------------------------------------------ placing an order
@@ -515,6 +555,40 @@ export const settlementPublicInputsArray = (p: SettlementPublic): bigint[] => [
   ...p.orders,
   ...p.outputs,
 ];
+
+/**
+ * A cancel: an unpriced settlement that refunds one's own order (x + fee, nothing charged), at
+ * any time. `orders` is the Pool's view of the batch, as `batchOrdersView` reads it.
+ */
+export function buildCancel(req: {
+  opening: OrderOpening;
+  slot: number;
+  orders: bigint[];
+  tokenA: bigint;
+  tokenB: bigint;
+  ext: { chainId: bigint; pool: Hex; relayer: Hex; deadline: bigint };
+}) {
+  if (!Number.isInteger(req.slot) || req.slot < 0 || req.slot >= BATCH_SLOTS) throw new Error("bad slot");
+  const status = Array<Status>(BATCH_SLOTS).fill(Status.Skip);
+  status[req.slot] = Status.Refund;
+  const openings = Array<OrderOpening | null>(BATCH_SLOTS).fill(null);
+  openings[req.slot] = req.opening;
+  return buildSettlement({
+    tokenA: req.tokenA,
+    tokenB: req.tokenB,
+    orders: req.orders,
+    openings,
+    status,
+    filled: [0n, 0n],
+    fees: [0n, 0n],
+    ratios: NO_PRICE,
+    ext: req.ext,
+  });
+}
+
+/** What the Pool passes the batch circuit per slot: the order if still open, else 0. */
+export const batchOrdersView = (open: number, orders: readonly bigint[]): bigint[] =>
+  Array.from({ length: BATCH_SLOTS }, (_, i) => ((open >> i) & 1 ? (orders[i] ?? 0n) : 0n));
 
 /** Batch window of a unix time. */
 export const batchWindowOf = (unixSeconds: bigint): bigint => unixSeconds / BATCH_WINDOW_SECONDS;

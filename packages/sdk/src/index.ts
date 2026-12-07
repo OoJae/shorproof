@@ -6,6 +6,8 @@ export * from "./joinsplit";
 export * from "./policy";
 export * from "./swap";
 export * from "./abi/pool";
+export * from "./abi/batchPool";
+export * from "./abi/batchHatch";
 export * from "./relayer";
 export * from "./scanner";
 export * from "./account";

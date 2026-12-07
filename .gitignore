@@ -41,3 +41,6 @@ circuits/spikes/browser-prove/dist/
 
 # rtk test-report output
 .vitest/
+
+# relayer: sealed order openings (batch solver)
+services/relayer/.data/

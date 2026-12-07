@@ -283,3 +283,22 @@ describe("planBatch + settlement outputs", () => {
   });
 });
 
+
+describe("cancels and sealed openings (SDK side)", () => {
+  it("buildCancel refunds one slot with its fee against the Pool's view of the batch", async () => {
+    const { buildCancel, batchOrdersView, decodeOrderOpening, encodeOrderOpening } = await import("../src");
+    const o: OrderOpening = { outPartial: 0x1234n, side: true, amountIn: 7n * E18, minOut: 3n, fee: 2n };
+    const others = [11n, 22n, orderCommitment(o), 44n];
+    const view = batchOrdersView(0b0101, others); // slots 0 and 2 open
+    expect(view.slice(0, 5)).toEqual([11n, 0n, orderCommitment(o), 0n, 0n]);
+    const c = buildCancel({ opening: o, slot: 2, orders: view, tokenA: A, tokenB: B, ext: { chainId: 1n, pool: "0x0000000000000000000000000000000000000001", relayer: "0x0000000000000000000000000000000000000000", deadline: 9n } });
+    expect(c.public.outputs[2]).toBe(completeCommitment(o.outPartial, B, 7n * E18 + 2n));
+    expect(c.public.outputs.filter((x) => x !== 0n)).toHaveLength(1);
+    expect(c.public.filled).toEqual([0n, 0n]);
+    expect(() => buildCancel({ opening: o, slot: 1, orders: view, tokenA: A, tokenB: B, ext: { chainId: 1n, pool: "0x0000000000000000000000000000000000000001", relayer: "0x0000000000000000000000000000000000000000", deadline: 9n } })).toThrow(/closed/);
+    expect(decodeOrderOpening(encodeOrderOpening(o))).toEqual(o);
+    const bad = encodeOrderOpening(o);
+    bad[63] = 2; // side = 2
+    expect(decodeOrderOpening(bad)).toBeNull();
+  });
+});

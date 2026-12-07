@@ -9,6 +9,10 @@
  *
  * A relayer sees a swap before it lands, so it could trade ahead of it. `minAmountOut` (bound
  * into the proof) caps what that can cost you: set it from a fresh quote with tight slippage.
+ *
+ * Batch orders (Pool v3, docs/BATCH.md): POST /order places an order and hands the relayer's solver
+ * its opening, sealed to `RelayerInfo.solver.kemPublicKey` (X-Wing). The relayer refuses any body
+ * carrying a plaintext opening. POST /cancel submits an unpriced settlement the owner proved.
  */
 import type { Hex } from "./joinsplit";
 
@@ -46,6 +50,47 @@ export interface SwapRelayTransaction {
   deadline: bigint;
 }
 
+/** BatchPool.OrderTx (Pool v3). */
+export interface OrderRelayTransaction {
+  proof: Hex;
+  root: bigint;
+  nullifiers: readonly [bigint, bigint];
+  changeCommitment: bigint;
+  changeHint: bigint;
+  orderCommitment: bigint;
+  orderHint: bigint;
+  tokenA: Hex;
+  tokenB: Hex;
+  route: Hex;
+  epoch: number;
+  ticket: bigint;
+  deadline: bigint;
+}
+
+/** BatchPool.BatchTx (Pool v3): a priced settlement, or an unpriced one (a cancel). */
+export interface BatchRelayTransaction {
+  proof: Hex;
+  tokenA: Hex;
+  tokenB: Hex;
+  route: Hex;
+  window: bigint;
+  filled: readonly [bigint, bigint];
+  fees: readonly [bigint, bigint];
+  sellA: boolean;
+  delta: bigint;
+  ammOut: bigint;
+  outputs: readonly bigint[];
+  relayer: Hex;
+  deadline: bigint;
+}
+
+/** What /order returns: the transaction, and where the order landed. */
+export interface OrderRelayResult extends RelayResult {
+  batchKey?: Hex;
+  slot?: number;
+  window?: string;
+}
+
 export interface RelayerInfo {
   version: string;
   chainId: number;
@@ -58,6 +103,13 @@ export interface RelayerInfo {
   minFees: Record<string, string>;
   defaultMinFee: string;
   minDeadlineSeconds: number;
+  /** Present when this relayer runs a batch solver (Pool v3). */
+  solver?: {
+    /** X-Wing public key that order openings are sealed to. */
+    kemPublicKey: Hex;
+    /** Batch pools it settles. */
+    pools: Hex[];
+  };
 }
 
 export interface RelayResult {
@@ -72,6 +124,7 @@ export const RELAY_LIMITS = {
   maxProofBytes: 16 * 1024,
   maxCiphertextBytes: 4 * 1024,
   maxRouteBytes: 1024,
+  maxSealedOpeningBytes: 2048,
 } as const;
 
 const HEX = /^0x[0-9a-fA-F]*$/;
@@ -152,6 +205,78 @@ export function parseSwapRelayTransaction(body: unknown): SwapRelayTransaction {
   };
 }
 
+/**
+ * The only keys an /order body may have. Anything else (an `opening`, `side`, `amountIn`, …) is
+ * refused, so an opening can't reach the relayer in plaintext by mistake.
+ */
+const ORDER_BODY_KEYS = new Set([
+  "proof",
+  "root",
+  "nullifiers",
+  "changeCommitment",
+  "changeHint",
+  "orderCommitment",
+  "orderHint",
+  "tokenA",
+  "tokenB",
+  "route",
+  "epoch",
+  "ticket",
+  "deadline",
+  "sealedOpening",
+  "pool",
+]);
+
+/** Strict parse of an untrusted /order body: the order and its sealed opening. */
+export function parseOrderRelayRequest(body: unknown): { tx: OrderRelayTransaction; sealedOpening: Hex } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw new RelayError(400, "body must be a JSON object");
+  const b = body as Record<string, unknown>;
+  for (const k of Object.keys(b)) {
+    if (!ORDER_BODY_KEYS.has(k)) throw new RelayError(400, `unexpected field "${k.slice(0, 32)}" (send the opening sealed, nothing else)`);
+  }
+  return {
+    tx: {
+      proof: bytesHex(b.proof, "proof", RELAY_LIMITS.maxProofBytes),
+      root: uint(b.root, "root", 256),
+      nullifiers: pair(b.nullifiers, "nullifiers", (x, w) => uint(x, w, 256)),
+      changeCommitment: uint(b.changeCommitment, "changeCommitment", 256),
+      changeHint: uint(b.changeHint, "changeHint", 256),
+      orderCommitment: uint(b.orderCommitment, "orderCommitment", 256),
+      orderHint: uint(b.orderHint, "orderHint", 256),
+      tokenA: address(b.tokenA, "tokenA"),
+      tokenB: address(b.tokenB, "tokenB"),
+      route: bytesHex(b.route, "route", RELAY_LIMITS.maxRouteBytes),
+      epoch: Number(uint(b.epoch, "epoch", 32)),
+      ticket: uint(b.ticket, "ticket", 256),
+      deadline: uint(b.deadline, "deadline", 64),
+    },
+    sealedOpening: bytesHex(b.sealedOpening, "sealedOpening", RELAY_LIMITS.maxSealedOpeningBytes),
+  };
+}
+
+/** Strict parse of an untrusted /cancel body (a BatchTx). */
+export function parseBatchRelayTransaction(body: unknown): BatchRelayTransaction {
+  if (typeof body !== "object" || body === null) throw new RelayError(400, "body must be a JSON object");
+  const b = body as Record<string, unknown>;
+  if (!Array.isArray(b.outputs) || b.outputs.length !== 16) throw new RelayError(400, "outputs: expected 16 items");
+  if (typeof b.sellA !== "boolean") throw new RelayError(400, "sellA: expected a boolean");
+  return {
+    proof: bytesHex(b.proof, "proof", RELAY_LIMITS.maxProofBytes),
+    tokenA: address(b.tokenA, "tokenA"),
+    tokenB: address(b.tokenB, "tokenB"),
+    route: bytesHex(b.route, "route", RELAY_LIMITS.maxRouteBytes),
+    window: uint(b.window, "window", 64),
+    filled: pair(b.filled, "filled", (x, w) => uint(x, w, 128)),
+    fees: pair(b.fees, "fees", (x, w) => uint(x, w, 128)),
+    sellA: b.sellA,
+    delta: uint(b.delta, "delta", 128),
+    ammOut: uint(b.ammOut, "ammOut", 128),
+    outputs: b.outputs.map((x, i) => uint(x, `outputs[${i}]`, 256)),
+    relayer: address(b.relayer, "relayer"),
+    deadline: uint(b.deadline, "deadline", 64),
+  };
+}
+
 /** The optional `pool` of a request body, lowercased; undefined if absent. */
 export function parseRequestPool(body: unknown): Hex | undefined {
   const v = (body as Record<string, unknown> | null)?.pool;
@@ -189,6 +314,37 @@ export function encodeSwapRelayTransaction(t: SwapRelayTransaction): Record<stri
   };
 }
 
+/** JSON-safe encoding for POST /order (the opening goes in `sealedOpening` only). */
+export function encodeOrderRelayRequest(t: OrderRelayTransaction, sealedOpening: Hex): Record<string, unknown> {
+  return {
+    ...t,
+    root: t.root.toString(),
+    nullifiers: t.nullifiers.map(String),
+    changeCommitment: t.changeCommitment.toString(),
+    changeHint: t.changeHint.toString(),
+    orderCommitment: t.orderCommitment.toString(),
+    orderHint: t.orderHint.toString(),
+    epoch: t.epoch.toString(),
+    ticket: t.ticket.toString(),
+    deadline: t.deadline.toString(),
+    sealedOpening,
+  };
+}
+
+/** JSON-safe encoding for POST /cancel. */
+export function encodeBatchRelayTransaction(t: BatchRelayTransaction): Record<string, unknown> {
+  return {
+    ...t,
+    window: t.window.toString(),
+    filled: t.filled.map(String),
+    fees: t.fees.map(String),
+    delta: t.delta.toString(),
+    ammOut: t.ammOut.toString(),
+    outputs: t.outputs.map(String),
+    deadline: t.deadline.toString(),
+  };
+}
+
 export function minFeeFor(info: RelayerInfo, token: string): bigint {
   return BigInt(info.minFees[token.toLowerCase()] ?? info.defaultMinFee);
 }
@@ -199,13 +355,13 @@ export async function getRelayerInfo(url: string): Promise<RelayerInfo> {
   return (await r.json()) as RelayerInfo;
 }
 
-async function post(url: string, path: string, payload: Record<string, unknown>): Promise<RelayResult> {
+async function post<R = RelayResult>(url: string, path: string, payload: Record<string, unknown>): Promise<R> {
   const r = await fetch(new URL(path, url), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const body = (await r.json().catch(() => ({}))) as RelayResult & { error?: string };
+  const body = (await r.json().catch(() => ({}))) as R & { error?: string };
   if (!r.ok) throw new Error(`relayer rejected (HTTP ${r.status}): ${body.error ?? "unknown error"}`);
   return body;
 }
@@ -217,3 +373,11 @@ export const relay = (url: string, t: RelayTransaction, pool?: Hex): Promise<Rel
 /** Submit a swap (Pool v2). */
 export const relaySwap = (url: string, t: SwapRelayTransaction, pool?: Hex): Promise<RelayResult> =>
   post(url, "/swap", { ...encodeSwapRelayTransaction(t), ...(pool ? { pool } : {}) });
+
+/** Place a batch order (Pool v3) with its opening sealed to the relayer's solver. */
+export const relayOrder = (url: string, t: OrderRelayTransaction, sealedOpening: Hex, pool?: Hex): Promise<OrderRelayResult> =>
+  post<OrderRelayResult>(url, "/order", { ...encodeOrderRelayRequest(t, sealedOpening), ...(pool ? { pool } : {}) });
+
+/** Submit a cancel (an unpriced settlement the owner proved). */
+export const relayCancel = (url: string, t: BatchRelayTransaction, pool?: Hex): Promise<RelayResult> =>
+  post(url, "/cancel", { ...encodeBatchRelayTransaction(t), ...(pool ? { pool } : {}) });

@@ -275,8 +275,25 @@ An order that spent a note this wallet never saw (an agent's misbehaviour, see S
 
 `syncFromChain(..., { batch: true })` reads `OrderPlaced` and `BatchSettled` alongside the v2 events. Without it, a v3 pool's root doesn't match, so a wallet can't silently miss orders. Tests: `packages/sdk/test/batchScan.test.ts`, including the BatchPoolReal scenario person by person.
 
+## Relayer and solver (`services/relayer`)
+
+A relayer with `RELAYER_SOLVER_SEED` and `RELAYER_BATCH_POOLS` set runs a solver and publishes `solver.kemPublicKey` (X-Wing) and its batch pools in `/info`.
+
+- **`POST /order`** takes a `BatchPool.OrderTx` plus `sealedOpening`.
+  - The opening is sealed with `sealOrderOpening`: X-Wing, bound to the order commitment. Any body carrying a plaintext field (`opening`, `side`, `amountIn`, …) is refused.
+  - The relayer opens the seal in memory and checks that the opening hashes to the commitment.
+  - It also requires the minimum fee in the order's input token (placing pays it nothing; the fee comes at settlement), today's epoch and a live deadline.
+  - Then it simulates and submits `placeOrder`, and stores the **sealed** bytes with the order's batch and slot (`.data/orders.json`, mode 600). Openings are never written or logged in the clear.
+- **The solver** runs every 15 s. For each stored batch it acts once the window has closed (plus 20 s), and stops 2 minutes before the settle period ends.
+  1. It reads the Pool's view of the batch (open slots and their commitments), so cancelled orders drop out, and opens the openings it holds.
+  2. It quotes the residual through the V4 quoter, reads the adapter's `roundTripFeeBps`, and runs `planBatch`.
+  3. It proves `circuits/batch` with bb.js (about 0.5 s natively; the compiled circuit is pinned in `src/pins.json`), then simulates and submits `settle` with itself as the fee recipient.
+  4. Batches that are already priced, past their period, or hold nothing it can open are dropped. A batch it can't fill yet is retried on the next pass.
+- **`POST /cancel`** relays an unpriced settlement (`buildCancel` in the SDK) that the owner proved. Priced settlements are refused there.
+
+The relayer pays gas for placements and cancels and earns only from settled fees. The bounded queue is the only rate limit, which is acceptable on testnet; a mainnet relayer needs a better answer to place-then-cancel griefing. Tests: `services/relayer/test/batch.test.ts`. They cover the wire format, sealing, the policy, the solver against a mock chain, and one real proof of the BatchPoolReal settlement, checked against the fixture's public inputs.
+
 ## Not built yet
-- Getting openings to the solver: the relayer's solver endpoint, with openings sealed with X-Wing.
 - The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
 - An MCP tool for agents.
 - A deploy script for Pool v3 (registry slots `ORDER` and `BATCH`, `BatchHatch`, the v4 adapter with `roundTripFeeBps`), and a fork end-to-end test. Deploying needs a go-ahead.
