@@ -13,6 +13,7 @@ All numbers below were measured in this repo, not taken from docs. The commands 
 | Verify gas | **3,493,755 on Robinhood Chain** (2,332,885 on local anvil) | ArbOS prices BN254/modexp precompiles higher. About $0.10 per proof at 0.02 gwei |
 | Verifier size | 18,241 B + `ZKTranscriptLib` 6,151 B + `RelationsLib` 7,972 B | Each is under 24,576. **The two libraries must be deployed and linked** |
 | ZK variant? | Yes: `-t evm` gives keccak + ZK, and bb labels it "ZK Honk solidity verifier" | `build-verifier.sh` refuses non-ZK |
+| Browser proving (bb.js WASM) | **0.27–0.33 s with 10 threads**, 0.8 s with 1 thread (M5). Setup is 0.2 s once the CRS is cached, 20 s on a first visit. The deployed verifier accepts browser proofs (§7) | Proving in the browser works. Self-host the CRS; phones not measured yet |
 | X-Wing note sealing | seal 1.39 ms, open 1.26 ms, **1,264 B per note**, ~20k gas calldata (~0.6% of verify) | KEM overhead is negligible |
 | X-Wing trial-decrypt (scanning) | **1.44 ms per foreign note**, so 100k notes ≈ 144 s single-threaded | ⚠️ Needs the scanning mitigations below |
 | Stylus | `stylusVersion()=3`, but **new activations are paused on testnet and mainnet** | ⚠️ Phase 3 STARK verifier needs a Solidity fallback |
@@ -103,8 +104,31 @@ This tests custody only; it is not a private shield. The real shield and unshiel
 - [x] Private shield and unshield through `Pool.sol`: done on testnet (docs/TESTNET.md).
 - [ ] Find or deploy a v4 `PoolManager` on testnet.
 - [x] Poseidon2 in Solidity: 21.6k gas per permutation, about 0.84M per insert + root update. Cross-language vectors are in `vectors/`. An optimised bytecode version is possible later (~12k gas).
-- [ ] Browser proving time (bb.js WASM in a web worker, COOP/COEP).
+- [x] Browser proving time: about 0.3 s with 10 threads and 0.8 s single-threaded on an M5 laptop, and the proof verifies on the deployed verifier (§7). Phones not measured yet.
 - [ ] An independent cryptographer to review the ZK-hiding claim.
+
+## 7. Browser proving (bb.js 5.3.0 WASM)
+
+Joinsplit circuit, ZK UltraHonk (`verifierTarget: "evm"`), proved from the nargo witness in headless Chrome 158 on an Apple M5 (10 cores), with `crossOriginIsolated = true`. Spike: `circuits/spikes/browser-prove/`.
+
+| | 1 thread | 10 threads |
+|---|---|---|
+| Setup, first visit (WASM + CRS download) | 20.5 s | — |
+| Setup, CRS cached in IndexedDB | 0.29 s | 0.21 s |
+| Prove | 0.76–0.81 s | **0.27–0.33 s** |
+| Verify in the browser | 0.16 s | 0.09–0.12 s |
+| Proof | 8,000 B, 9 public inputs | same |
+
+- **On-chain check.** The deployed testnet verifier (`0xEA9Ad737…`) returned `true` for a proof made in the browser. It reverted when one public input was flipped.
+- **Not measured yet:**
+  - in-browser witness generation (`noir_js` execute); the spike used nargo's witness;
+  - phones. Measure on real devices before promising a time in public.
+
+**What this means for the web app:**
+1. **Self-host the CRS.** bb.js fetches it from `crs.aztec-cdn.foundation` by default; the hosts are hard-coded. That shows every new user's IP to a third party, and it was nearly all of the 20 s cold start. Serve `g1`/`g2` from our own origin, for example with a fetch shim in the prover worker.
+2. **Load the WASM by URL (`wasmPath`), not inlined.** A naive bundle is 8.5 MB because it inlines both the threaded and single-thread builds.
+3. **Send COOP/COEP headers on the app routes only.** Without cross-origin isolation, bb.js falls back to one thread (about 0.8 s here).
+4. **Prewarm.** Start the backend and load the CRS while the user is still filling in the form. Then the wait after clicking is only the proof itself.
 
 ## Reproduce
 
@@ -113,6 +137,8 @@ cd circuits && nargo test && ./scripts/build-verifier.sh joinsplit
 cd ../contracts && forge test -vv
 ./script/keyless-verify.sh joinsplit https://rpc.testnet.chain.robinhood.com
 cd .. && pnpm spike:xwing && pnpm --filter @shorproof/sdk test
+# browser proving: build, serve with COOP/COEP, open http://localhost:8790 and run runSpike() in the console
+circuits/spikes/browser-prove/build.sh && node circuits/spikes/browser-prove/serve.mjs
 cd rust/stylus-hello && cargo stylus check --endpoint https://rpc.testnet.chain.robinhood.com
 pnpm sync:stocks
 ```
