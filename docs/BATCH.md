@@ -313,7 +313,33 @@ Tests:
   - an early `applyRoute` reverted `TooEarly`;
   - after a 2-day warp, `applyRoutes` allowed both routes.
 
+## End to end on a fork (`e2e:batch`)
+
+```bash
+pnpm --filter @shorproof/mcp-server e2e:batch    # needs anvil and forge; reads no .env
+```
+
+The script starts its own anvil fork of testnet, so it is never stale, and its own relayer on that fork. It uses only anvil's published test keys, plus the testnet deployer's address impersonated on the fork to shield faucet stocks. It never reaches anything but the fork. The steps:
+
+1. **Deploy.** It deploys Pool v3 with `DeployPoolV3.s.sol` and writes the route allowlist into the fork's storage. The timelock itself is covered by the forge test.
+2. **Shield.** It shields 0.2 AMD and 0.2 AMZN to a fresh owner phrase.
+3. **Orders.** It drives the real `shorproof-mcp serve` over stdio:
+   - 0.05 AMD → AMZN, above the auto-approve size, so the human is asked and says yes;
+   - 0.03 AMZN → AMD and 0.01 AMD → AMZN, without a question.
+
+   All three join one batch, and the escrowed amounts and fees leave the private balance.
+4. **Cancel.** It cancels the 0.01 AMD order. The amount and its fee come back, and a second cancel is refused.
+5. **Settle.** It moves the fork's clock past the window; the relayer's solver settles the batch with a real proof. The checks:
+   - both orders filled at or above their limits, at one price;
+   - the private balances add up to the wei.
+
+**2026-12-07 run:** all steps passed.
+- Order proofs took about 0.3 s each, and the cancel proof 0.19 s.
+- The batch cleared at 0.98686 AMZN per AMD:
+  - 0.05 AMD → 0.049342951923311458 AMZN;
+  - 0.03 AMZN → 0.030399478375985524 AMD.
+- Gas: `placeOrder` 4.56–4.62M, the cancel 4.55M, the settlement 4.87M.
+
 ## Not built yet
 - The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
-- A fork end-to-end test (`e2e:batch`).
 - Pool v3 on testnet: the script is ready, but deploying needs a go-ahead.

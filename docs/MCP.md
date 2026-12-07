@@ -256,4 +256,6 @@ The script refuses to run unless the RPC is anvil. It checks:
 
 Explorer links it prints are for the fork, so they don't resolve on the public explorer.
 
+**Batch orders (Pool v3) on a fork.** `pnpm --filter @shorproof/mcp-server e2e:batch` is self-contained. It starts its own fork and relayer, deploys Pool v3, and drives `place_order`, `cancel_order` and `list_orders` through a real solver settlement. It needs anvil and forge, and reads no `.env`. Steps and the last run's numbers: [BATCH.md](BATCH.md#end-to-end-on-a-fork-e2ebatch).
+
 **2026-12-07 run:** all steps passed. Proofs took 0.3–0.5 s each, and the owner's final balance matched the shielded amount minus the sales, plus the agent's returned notes, exactly.
