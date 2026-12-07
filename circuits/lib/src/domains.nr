@@ -13,3 +13,5 @@ pub global T_PARAMS: Field = 0x53500009; // agent policy parameters
 pub global T_TICKET: Field = 0x5350000a; // epoch ticket (per-epoch swap quota)
 pub global T_SWAP_RHO: Field = 0x5350000b; // randomness of swap outputs
 pub global T_SWAP_HINT: Field = 0x5350000c; // pad for a swap's published change value
+pub global T_ORDER: Field = 0x5350000d; // batch order commitment (docs/BATCH.md)
+pub global T_ORDER_HINT: Field = 0x5350000e; // pad for an order's published amounts
