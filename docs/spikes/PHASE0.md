@@ -7,6 +7,8 @@ All numbers below were measured in this repo, not taken from docs. The commands 
 | Question | Answer | Impact |
 |---|---|---|
 | Does a real ZK proof verify on Robinhood Chain's EVM? | **Yes, on testnet 46630 and mainnet 4663** (keyless `eth_call`, nothing broadcast) | v1 proving stack confirmed |
+| …in a real transaction? | **Yes.** Verifier deployed on testnet; `verify()` tx used 3,640,462 gas all-in (§5) | First on-chain receipt for the dev log |
+| Can a contract custody real Stock tokens? | **Yes.** 1 TSLA round trip, no fee taken on transfer; splits never change raw balances (§5) | Pool accounts in raw units |
 | Joinsplit circuit cost | **13,567 gates**, 8,000 B proof, 9 public inputs, ~1 s native prove | Similar to Rooq's transfer circuit (13,781) |
 | Verify gas | **3,493,755 on Robinhood Chain** (2,332,885 on local anvil) | ArbOS prices BN254/modexp precompiles higher. About $0.10 per proof at 0.02 gwei |
 | Verifier size | 18,241 B + `ZKTranscriptLib` 6,151 B + `RelationsLib` 7,972 B | Each is under 24,576. **The two libraries must be deployed and linked** |
@@ -69,9 +71,36 @@ All numbers below were measured in this repo, not taken from docs. The commands 
 - **Public RPC limits:** `eth_getLogs` is capped at 30k blocks without an address filter, and **state is not archived**, so historical `eth_getCode` returns empty. The chain-wide exposure dashboard needs our own indexer.
 - **Sample live result:** the Uniswap v4 PoolManager (`0x8366…0951`) holds more than $62M of priced assets. Content angle: the chain-wide exposure report.
 
-## 5. Still open (need a funded testnet key or more time)
+## 5. Testnet deployment (Robinhood Chain testnet 46630, 2026-12-07)
 
-- [ ] Shield and unshield real testnet `Stock` tokens; confirm `uiMultiplier` semantics on transfer.
+Deployed by `contracts/script/DeployPhase0.s.sol`, which refuses any chain but 46630. Deployer `0x1fdA0DfaAA7a992e10df5cAd7dDB876d58249899`. Explorer: `https://explorer.testnet.chain.robinhood.com/tx/<hash>`.
+
+| Contract | Address | Deploy gas |
+|---|---|---|
+| RelationsLib | `0xa59Ea1520798612906f5b868b3F17D1b41c09DB4` | 1,780,510 |
+| ZKTranscriptLib | `0xC0D3E730B7F218412AdB5e251224F648001C003B` | 1,386,066 |
+| JoinsplitVerifier | `0x2cc1fedF2B3f80Dcf70772Ef5A6F31A811424E0e` | 3,996,158 |
+| StockCustodyProbe (spike only) | `0x51DaDE3508646D074B96e6175fB8793D3A0dcaD3` | 343,560 |
+
+**The real proof verifies in a real transaction.** `verify()` tx `0x319841e7858a9e92b555f09a52bbb4fa00182e1c03db6f665414d9133a7de54d` (block 161,937,883) used **3,640,462 gas**, which includes the 21k base cost and about 8 KB of calldata. A tampered public input reverts with `SumcheckFailed`.
+
+**Real testnet Stock tokens in and out of a contract** (1 TSLA, raw units):
+- approve `0x3723e1fa63b56fa839608c70ad07eec9fcf2a0faa7275f50c749d14959eca062` (60,588 gas)
+- deposit `0x038315c7f4060a97d895d640ef96fef105ee9a89d756479342b785203ffe9df8` (89,424 gas). Received exactly the amount sent, so no fee is taken on transfer.
+- withdraw `0x70b66441c8073873216f54bab6126035abf8d262a512e701422d74fb911d88bf` (61,421 gas)
+
+This tests custody only; it is not a private shield. The real shield and unshield need `Pool.sol` and the Poseidon2 tree.
+
+**How the Stock token works.** From the verified implementation `0xBd14156E05c6AF28ad39aA53a2AB8eB9CDf657DA` behind testnet beacon `0x1df3ca0f…6ca5`, which differs from the mainnet beacon:
+- `balanceOf` is **raw** and never changes on a split. `balanceOfUI = balanceOf × uiMultiplier / 1e18`, and a split can be **scheduled** (`newUIMultiplier` takes over at `effectiveAt`). So **the pool and its notes account in raw units, and the UI multiplies for display.** No note rewrite is needed on a split.
+- `transfer`/`transferFrom` revert with `IsPaused` if the token **or the whole registry** is paused (`paused()` = token flag OR `ACCESS_CONTROLLED_REGISTRY.paused()`). They revert with `Blocked` if `from`, `to` **or `msg.sender`** is blocklisted. If the pool contract is blocklisted, every flow for that asset stops.
+- `adminBurn` ignores both pause and blocklist, so the issuer can burn pool-held tokens. This confirms risk #1; the pool needs per-asset insolvency accounting.
+- EIP-2612 `permit` is supported, so the shield UX can be permit + deposit in a single transaction.
+
+## 6. Still open
+
+- [x] Real testnet `Stock` tokens: custody round trip done and `uiMultiplier` semantics confirmed (§5).
+- [ ] Private shield and unshield through `Pool.sol` (needs Poseidon2 in Solidity and the tree).
 - [ ] Find or deploy a v4 `PoolManager` on testnet.
 - [ ] Poseidon2 in Solidity: gas per hash and per tree insert, with cross-language vectors.
 - [ ] Browser proving time (bb.js WASM in a web worker, COOP/COEP).
