@@ -297,6 +297,23 @@ The relayer pays gas for placements and cancels and earns only from settled fees
 
 When the deployment has batch auctions, `shorproof-mcp` adds `place_order`, `list_orders` and `cancel_order` (MCP.md). It quotes the limit itself, re-checks an agent's policy locally, asks the human above the auto-approve size, seals the opening to the relayer's solver, and checks the `OrderPlaced` or `BatchSettled` receipt. Cancels are proved locally (`buildCancel`) and relayed. There is still no tool that sends or withdraws. Tests: `apps/mcp-server/test/server.test.ts` and `units.test.ts`.
 
+## Deploying (`contracts/script/DeployPoolV3.s.sol`)
+
+Testnet (46630) only, modelled on DeployPoolV2, and never broadcast by this repo on its own:
+1. **Uniswap v4.** It reuses Pool v2's V4MiniQuoter, its PoolManager and the two 0.3% stock/stock pools, so v2 swaps and v3 batches share liquidity.
+2. **Contracts.** It deploys four verifiers (Joinsplit, Swap, Order, Batch), then, by CREATE-address prediction: `UniV4SwapAdapter` → `VerifierRegistry` → `Canaries` → `BatchHatch` → `BatchPool`.
+   - The registry holds `JOINSPLIT`, `SWAP`, `SWAP_ADAPTER`, `ORDER` and `BATCH`.
+   - The adapter reports `roundTripFeeBps` = 60 for these pools, under BatchPool's 200 bps ceiling.
+3. **Setup.** It sets the guardian, lists the five faucet stocks with v2's caps, and queues both routes.
+4. **Routes.** `applyRoutes(pool)` allowlists the routes after the 2-day `LOOSEN_DELAY`. Orders and settlements need an allowed route, so nothing trades before then.
+
+Tests:
+- `contracts/test/DeployPoolV3.t.sol` runs the script in the test EVM. It checks the wiring, the five slots, the fee, the timelock, the chain guard, and that it refuses a chain without Pool v2's Uniswap.
+- **2026-12-07:** run against an anvil fork of testnet (block 162,239,212) with anvil's own test account. It deployed with 49.0M gas estimated in total. The checks:
+  - an early `applyRoute` reverted `TooEarly`;
+  - after a 2-day warp, `applyRoutes` allowed both routes.
+
 ## Not built yet
 - The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
-- A deploy script for Pool v3 (registry slots `ORDER` and `BATCH`, `BatchHatch`, the v4 adapter with `roundTripFeeBps`), and a fork end-to-end test. Deploying needs a go-ahead.
+- A fork end-to-end test (`e2e:batch`).
+- Pool v3 on testnet: the script is ready, but deploying needs a go-ahead.
