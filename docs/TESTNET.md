@@ -57,8 +57,19 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 - **Small pool, few users.** Today's anonymity set is tiny, and timing and amounts can still correlate a deposit with a withdrawal. This improves only with more users.
 - **The fee is paid in the withdrawn token.** That's fine now, but the relayer then has to sell stock tokens to cover its ETH gas.
 
+## Web app run: proofs made in the browser
+`apps/web` against Pool v0 with the local relayer ([WEB.md](WEB.md)). Every proof below was generated in Chrome by the app's web worker (10 threads), not by a script. Test accounts were created or restored from 24-word phrases in the app.
+
+| Step | Tx | Sender | Gas | Notes |
+|---|---|---|---|---|
+| Shield 2 TSLA to account A's `tshor1…` address | [0x25a93bd6…](https://explorer.testnet.chain.robinhood.com/tx/0x25a93bd641f895e86e48dde2ea76bba521ac9289e4fd0dc296218575dc293cdd) | deposit wallet | 1,056,876 | `pnpm --filter @shorproof/sdk shield:to <address> 2 TSLA` |
+| Withdraw 0.5 TSLA to a fresh address | [0xcc6fd241…](https://explorer.testnet.chain.robinhood.com/tx/0xcc6fd2419a4285105bca02164d3f414848549e9bff532afda03a0c6d1bd438f1) | **relayer** | 4,656,942 | Proved in 0.34 s; fee 0.001 TSLA |
+| Private send 0.25 TSLA from A to account B | [0xaab6450d…](https://explorer.testnet.chain.robinhood.com/tx/0xaab6450dbf85a71f251bce94e99cf2f07cb7f2bcfe20928260f66d70c24b00e2) | **relayer** | 4,644,692 | Proved in 0.28 s. B restored its phrase in a fresh browser and found the note by scanning locally |
+| Shield 0.5 TSLA to account C | [0x37a7113c…](https://explorer.testnet.chain.robinhood.com/tx/0x37a7113ca651f3e57f88926babdfb843fbd38fc4cc6fb48c6e4e98f794c5f824) | deposit wallet | 931,615 | |
+| Withdraw 0.1 TSLA from C to a fresh address, **under the production CSP** | [0xe9c24cec…](https://explorer.testnet.chain.robinhood.com/tx/0xe9c24cec3e6e754df5e34b0d0d80e6fced992c8100cdf731e720e11b98aa60c8) | **relayer** | 4,658,893 | Proved in 0.38 s. Production build served with the production headers; no CSP violations, and no requests except our origin, the RPC and the relayer |
+
 ## What v0 does NOT do yet (be honest about this in public)
-- **The relayer and indexer are local services.** Neither is deployed as a public endpoint yet. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
+- **The relayer, indexer and web app run locally.** None is deployed as a public endpoint yet. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **No emergency layer.** There's no guardian pause, canaries, hatch or withdrawal rate limits yet; deposits are limited only by the per-asset cap.
 - **Verifier is immutable in v0.** `VerifierRegistry` with its ≥14-day timelock comes later. Upgrading today means deploying a new Pool.
 - **Issuer controls apply.** The Stock token's pause, blocklist and `adminBurn` can freeze or burn pool-held tokens (`docs/spikes/PHASE0.md` §5).

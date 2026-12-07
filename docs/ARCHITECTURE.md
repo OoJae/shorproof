@@ -2,18 +2,27 @@
 
 Legend: ✅ built · 🔜 planned. Domain tags are in `circuits/lib/src/domains.nr` (`T_AUTH` = `0x53500001` … `T_NODE` = `0x53500006`). `P2` means Poseidon2.
 
-## Keys ✅ (circuit side) · 🔜 (SDK derivation)
-One seed derives every key:
+## Keys ✅ (`packages/sdk/src/account.ts`, `circuits/lib`)
+Everything comes from a **24-word recovery phrase made in the browser** (BIP-39 wordlist and checksum). The phrase is used as 32 bytes of raw entropy, not through BIP-39's PBKDF2 seed, and keys are never derived from a wallet signature: that would tie note privacy to an ECDSA key a quantum computer can recover.
 
 | Key | Derivation |
 |---|---|
-| `sk` | the seed |
+| `sk` | `SHAKE256("shorproof/v1/spend-key" ‖ entropy, 64 bytes) mod p` |
 | `auth` | `P2(T_AUTH, sk)` |
 | `nk` (nullifier key) | `P2(T_NK, sk)` |
 | `npk` (note public key) | `P2(T_NPK, auth)` |
-| X-Wing keypair | `kemKeyPairFromSeed`, deterministic so wallets can be recovered |
+| X-Wing keypair | `kemKeyPairFromSeed(SHAKE256("shorproof/v1/xwing-seed" ‖ entropy, 32 bytes))` |
 
-There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
+- **Rule:** every key other than the four spend keys derives from the entropy with its own domain tag, never from `sk`. Keep it that way for future keys (such as the self-note viewing key) too.
+- There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
+- The same 24 words used as an Ethereum seed phrase give unrelated keys (tested), and the app warns never to type them into a wallet.
+
+**Address:** bech32m (no length limit), HRP `tshor` on testnet and `shor` on mainnet. Payload: version byte `1` ‖ `npk` (32 B) ‖ X-Wing public key (1,216 B), about 2,011 characters. Decoding rejects a bad checksum, the other network's HRP and unknown versions with distinct errors.
+
+**Device vault** (`vault.ts`): the browser stores the entropy only encrypted, under `localStorage["shorproof:vault:v1"]`.
+- Password of at least 10 characters → scrypt (N = 2^16, r = 8, p = 1) → XChaCha20-Poly1305 with AAD `shorproof/vault/v1`.
+- Opening refuses unsafe parameters (N outside 2^14…2^20, r ≠ 8, p outside 1…4), so a tampered vault can't downgrade the KDF.
+- The password only protects this browser's copy; the phrase is the real backup.
 
 ## Notes ✅ (circuit, SDK and Pool)
 - **Note fields:** `Note { npk, asset, value: u128, rho, policy_hash }`.
@@ -44,7 +53,7 @@ There's no ECDSA anywhere inside the pool. To spend, you prove you know `sk`.
 - **Language and prover:** Noir 1.0 with ZK UltraHonk (`-t evm`).
 - **Circuits:** ✅ `joinsplit` (2-in/2-out, membership, nullifiers, conservation, `ext_hash` binding the relayer, fee, recipient and deadline). 🔜 `swap`, 🔜 `agent_swap`.
 - **Verifiers:** generated verifiers go behind 🔜 `VerifierRegistry`, with a timelock of at least 14 days.
-- **Where proving runs:** in the browser via bb.js in a web worker (COOP/COEP).
+- **Where proving runs:** ✅ in the browser (`apps/web`): noir_js computes the witness and bb.js proves in a module web worker, multithreaded under COOP/COEP. A joinsplit proves in about 0.3 s on 10 threads. The circuit, CRS slice and prover WASM are all served from our own origin; the circuit and CRS are checked against pinned hashes ([WEB.md](WEB.md)).
 
 ## Flows (`contracts/src/Pool.sol`: shield and joinsplit ✅ on testnet, see docs/TESTNET.md)
 - **Shield ✅:** a public deposit of `partial` plus the amount. The contract computes `cm` on-chain, so no proof is needed. Fee-on-transfer tokens and amounts over the cap are rejected.

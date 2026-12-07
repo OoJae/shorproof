@@ -1,0 +1,445 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { minFeeFor, type RelayerInfo, shortAddress } from "@shorproof/sdk";
+import { type Address, erc20Abi, isAddress } from "viem";
+import { DEPLOYMENT, EXPLORER, publicClient } from "../lib/config";
+import type { Connected } from "../lib/evm";
+import { errorText, fmt, parseAmount, shortHex } from "../lib/format";
+import { NeedsMergeError, type PrivateWallet, type SubmitVia, type SyncState } from "../lib/privateWallet";
+import { prover } from "../prover/client";
+import { Button, Card, Field, Notice } from "./ui";
+
+type Tab = "shield" | "send" | "withdraw" | "receive";
+interface Activity {
+  label: string;
+  hash: string;
+  at: number;
+}
+
+export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; evm: Connected | null; onConnect: () => void }) {
+  const [state, setState] = useState<SyncState>(() => wallet.state());
+  const [syncing, setSyncing] = useState(false);
+  const [syncErr, setSyncErr] = useState<string | null>(null);
+  const [proverInfo, setProverInfo] = useState<string>("Loading the prover…");
+  const [relayer, setRelayer] = useState<RelayerInfo | null | "error">(null);
+  const [tab, setTab] = useState<Tab>("shield");
+  const [activity, setActivity] = useState<Activity[]>([]);
+
+  const refresh = useCallback(async () => {
+    setSyncing(true);
+    setSyncErr(null);
+    try {
+      setState(await wallet.sync());
+    } catch (e) {
+      setSyncErr(errorText(e));
+    } finally {
+      setSyncing(false);
+    }
+  }, [wallet]);
+
+  useEffect(() => {
+    void refresh();
+    prover
+      .warm()
+      .then((r) => setProverInfo(`Prover ready · ${r.threads} thread${r.threads === 1 ? "" : "s"}`))
+      .catch((e) => setProverInfo(`Prover failed to load: ${errorText(e)}`));
+    wallet
+      .relayerInfo()
+      .then(setRelayer)
+      .catch(() => setRelayer("error"));
+  }, [wallet, refresh]);
+
+  const done = (label: string, hash: string) => {
+    setActivity((a) => [{ label, hash, at: Date.now() }, ...a]);
+    setState(wallet.state());
+  };
+
+  const held = state.balances.filter((b) => b.total > 0n);
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-start">
+      {/* Phones: balance, then actions, then the explainer. Desktop: actions fill the right column. */}
+      <div className="order-1 lg:order-none lg:col-start-1 lg:row-start-1">
+        <Card className="space-y-4">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="label">Private balance</h2>
+            <button className="text-xs text-ash hover:text-bone" onClick={refresh} disabled={syncing}>
+              {syncing ? "Syncing…" : "Refresh"}
+            </button>
+          </div>
+          {held.length === 0 ? (
+            <p className="text-ash">{syncing && state.syncedBlock === 0n ? "Scanning the pool for your notes…" : "Nothing shielded yet. Shield test stock tokens to start."}</p>
+          ) : (
+            <ul className="divide-y divide-rule" data-testid="balances">
+              {held.map((b) => {
+                const meta = DEPLOYMENT.assets.find((a) => a.address === b.asset)!;
+                return (
+                  <li key={b.asset} className="flex items-baseline justify-between py-2.5">
+                    <span>
+                      <span className="font-medium">{meta.symbol}</span>
+                      <span className="ml-2 text-xs text-ash">
+                        {b.notes.length} note{b.notes.length === 1 ? "" : "s"}
+                      </span>
+                    </span>
+                    <span className="font-mono tabular" data-testid={`balance-${meta.symbol}`}>
+                      {fmt(b.total, meta.decimals)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {syncErr && <Notice tone="error">Sync failed: {syncErr}</Notice>}
+          <p className="font-mono text-[11px] leading-relaxed text-ash">
+            {state.syncedBlock > 0n ? `Block ${state.syncedBlock.toLocaleString("en-US")} · ${state.leafCount} notes in the pool, all scanned here` : "Not synced yet"}
+            <br />
+            {proverInfo}
+          </p>
+        </Card>
+      </div>
+
+      <div className="order-3 space-y-5 lg:order-none lg:col-start-1 lg:row-start-2">
+        <Card className="space-y-3">
+          <h2 className="label">How private is this?</h2>
+          <ul className="space-y-2 text-sm text-ash">
+            <li>Deposits are public: everyone sees your wallet put tokens in.</li>
+            <li>What happens inside is not. Sends and withdrawals prove ownership with a zero-knowledge proof made in this browser.</li>
+            <li>
+              Note contents are sealed with X-Wing (ML-KEM-768 + X25519), so recorded ciphertexts stay closed even after Q-Day. Fund
+              safety still rests on BN254 in v1; see the{" "}
+              <a className="text-bone underline underline-offset-4" href="https://shorproof.dev/claims" target="_blank" rel="noreferrer">
+                claims matrix
+              </a>
+              .
+            </li>
+            <li>The pool is small. Timing and amounts can still link a deposit to a withdrawal.</li>
+          </ul>
+        </Card>
+
+        {activity.length > 0 && (
+          <Card className="space-y-3">
+            <h2 className="label">This session</h2>
+            <ul className="space-y-2 text-sm">
+              {activity.map((a) => (
+                <li key={a.hash} className="flex justify-between gap-3">
+                  <span>{a.label}</span>
+                  <a className="font-mono text-xs text-copper hover:underline" href={`${EXPLORER}/tx/${a.hash}`} target="_blank" rel="noreferrer">
+                    {shortHex(a.hash)}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+      </div>
+
+      <Card className="order-2 space-y-5 lg:order-none lg:col-start-2 lg:row-span-2 lg:row-start-1">
+        <div role="tablist" className="flex gap-1 rounded-lg border border-rule bg-onyx p-1">
+          {(["shield", "send", "withdraw", "receive"] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`flex-1 rounded-md px-3 py-2 text-sm capitalize transition-colors ${tab === t ? "bg-graphite text-bone" : "text-ash hover:text-bone"}`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+        {tab === "shield" && <ShieldPanel wallet={wallet} evm={evm} onConnect={onConnect} onDone={done} />}
+        {tab === "send" && <SpendPanel kind="send" wallet={wallet} evm={evm} relayer={relayer} state={state} onConnect={onConnect} onDone={done} />}
+        {tab === "withdraw" && <SpendPanel kind="withdraw" wallet={wallet} evm={evm} relayer={relayer} state={state} onConnect={onConnect} onDone={done} />}
+        {tab === "receive" && <ReceivePanel wallet={wallet} />}
+      </Card>
+    </div>
+  );
+}
+
+function AssetSelect({ value, onChange }: { value: Address; onChange: (a: Address) => void }) {
+  return (
+    <select className="field" value={value} onChange={(e) => onChange(e.target.value as Address)}>
+      {DEPLOYMENT.assets.map((a) => (
+        <option key={a.address} value={a.address}>
+          {a.symbol} · {a.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function Steps({ steps }: { steps: string[] }) {
+  if (!steps.length) return null;
+  return (
+    <ol className="space-y-1 font-mono text-xs text-ash" aria-live="polite">
+      {steps.map((s, i) => (
+        <li key={i} className={i === steps.length - 1 ? "text-bone" : ""}>
+          {s}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ShieldPanel({
+  wallet,
+  evm,
+  onConnect,
+  onDone,
+}: {
+  wallet: PrivateWallet;
+  evm: Connected | null;
+  onConnect: () => void;
+  onDone: (label: string, hash: string) => void;
+}) {
+  const [asset, setAsset] = useState<Address>(DEPLOYMENT.assets[0]!.address);
+  const [amountText, setAmountText] = useState("");
+  const [publicBal, setPublicBal] = useState<bigint | null>(null);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const meta = DEPLOYMENT.assets.find((a) => a.address === asset)!;
+  const amount = parseAmount(amountText, meta.decimals);
+
+  useEffect(() => {
+    setPublicBal(null);
+    if (!evm) return;
+    let live = true;
+    publicClient
+      .readContract({ address: asset, abi: erc20Abi, functionName: "balanceOf", args: [evm.address] })
+      .then((b) => live && setPublicBal(b))
+      .catch(() => live && setPublicBal(null));
+    return () => {
+      live = false;
+    };
+  }, [asset, evm, busy]);
+
+  async function go() {
+    if (!evm || !amount) return;
+    setBusy(true);
+    setErr(null);
+    setSteps([]);
+    try {
+      const h = await wallet.shield(evm, asset, amount, (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, "Shielded. The note is yours alone."]);
+      setAmountText("");
+      onDone(`Shielded ${fmt(amount, meta.decimals)} ${meta.symbol}`, h);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ash">
+        Move test stock tokens from your wallet into the pool. The deposit itself is public; what you do with it afterwards isn't.
+      </p>
+      <Field label="Asset">
+        <AssetSelect value={asset} onChange={setAsset} />
+      </Field>
+      <Field
+        label="Amount"
+        hint={
+          evm && publicBal !== null ? (
+            <button className="hover:text-bone" onClick={() => setAmountText(fmt(publicBal, meta.decimals, 18).replace(/,/g, ""))}>
+              Wallet balance: {fmt(publicBal, meta.decimals)} {meta.symbol} (use max)
+            </button>
+          ) : undefined
+        }
+      >
+        <input className="field tabular" inputMode="decimal" placeholder="0.0" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
+      </Field>
+      {!evm ? (
+        <Button onClick={onConnect}>Connect a wallet to shield</Button>
+      ) : (
+        <Button busy={busy} disabled={!amount || (publicBal !== null && amount > publicBal)} onClick={go}>
+          Shield {amount ? `${fmt(amount, meta.decimals)} ${meta.symbol}` : ""}
+        </Button>
+      )}
+      <Steps steps={steps} />
+      {err && <Notice tone="error">{err}</Notice>}
+      <p className="text-xs text-ash">
+        Need test tokens? Use the Robinhood Chain testnet faucet. Each asset has a pool cap of 1,000 shares while we're on testnet.
+      </p>
+    </div>
+  );
+}
+
+function SpendPanel({
+  kind,
+  wallet,
+  evm,
+  relayer,
+  state,
+  onConnect,
+  onDone,
+}: {
+  kind: "send" | "withdraw";
+  wallet: PrivateWallet;
+  evm: Connected | null;
+  relayer: RelayerInfo | null | "error";
+  state: SyncState;
+  onConnect: () => void;
+  onDone: (label: string, hash: string) => void;
+}) {
+  const firstHeld = state.balances.find((b) => b.total > 0n)?.asset ?? DEPLOYMENT.assets[0]!.address;
+  const [asset, setAsset] = useState<Address>(firstHeld);
+  const [to, setTo] = useState("");
+  const [amountText, setAmountText] = useState("");
+  const [steps, setSteps] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [needsMerge, setNeedsMerge] = useState(false);
+  const meta = DEPLOYMENT.assets.find((a) => a.address === asset)!;
+  const amount = parseAmount(amountText, meta.decimals);
+  const balance = state.balances.find((b) => b.asset === asset);
+  const haveRelayer = relayer !== null && relayer !== "error";
+  const [useRelayer, setUseRelayer] = useState(true);
+  const viaRelayer = haveRelayer && useRelayer;
+  const fee = viaRelayer ? minFeeFor(relayer, asset) : 0n;
+  const canSubmit = viaRelayer || !!evm;
+
+  const toOk = useMemo(() => {
+    if (kind === "withdraw") return isAddress(to.trim());
+    const t = to.trim().toLowerCase();
+    return t.startsWith("tshor1") && t.length > 1000;
+  }, [kind, to]);
+
+  const via = (): SubmitVia => (viaRelayer ? { kind: "relayer" } : { kind: "wallet", evm: evm! });
+
+  async function go() {
+    if (!amount) return;
+    setBusy(true);
+    setErr(null);
+    setSteps([]);
+    setNeedsMerge(false);
+    try {
+      const h = await wallet.spend({ kind, asset, amount, to: to.trim(), via: via() }, (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, kind === "send" ? "Sent privately." : "Withdrawn."]);
+      setAmountText("");
+      onDone(`${kind === "send" ? "Sent" : "Withdrew"} ${fmt(amount, meta.decimals)} ${meta.symbol}`, h);
+    } catch (e) {
+      if (e instanceof NeedsMergeError) setNeedsMerge(true);
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function merge() {
+    setBusy(true);
+    setErr(null);
+    setSteps([]);
+    try {
+      const h = await wallet.merge(asset, via(), (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, "Merged two notes into one."]);
+      setNeedsMerge(false);
+      onDone(`Merged ${meta.symbol} notes`, h);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ash">
+        {kind === "send"
+          ? "Pay another Shorproof account. Nobody but the two of you learns the amount or who paid whom."
+          : "Take tokens out of the pool to any address. A fresh address that has never touched your deposit wallet keeps them unlinked."}
+      </p>
+      <Field label="Asset" hint={balance ? `Private balance: ${fmt(balance.total, meta.decimals)} ${meta.symbol}` : undefined}>
+        <AssetSelect value={asset} onChange={setAsset} />
+      </Field>
+      <Field label={kind === "send" ? "Recipient's Shorproof address" : "Withdraw to (0x address)"}>
+        {kind === "send" ? (
+          <textarea
+            className="field min-h-24 resize-y break-all text-xs"
+            placeholder="tshor1…"
+            spellCheck={false}
+            autoComplete="off"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        ) : (
+          <input className="field" placeholder="0x…" spellCheck={false} autoComplete="off" value={to} onChange={(e) => setTo(e.target.value)} />
+        )}
+      </Field>
+      {kind === "withdraw" && evm && to.trim().toLowerCase() === evm.address.toLowerCase() && (
+        <Notice tone="warn">This is your connected wallet. Withdrawing back to it links the withdrawal to your deposits.</Notice>
+      )}
+      <Field
+        label="Amount"
+        hint={fee > 0n ? `Relayer fee: ${fmt(fee, meta.decimals)} ${meta.symbol}, taken from your private balance.` : undefined}
+      >
+        <input className="field tabular" inputMode="decimal" placeholder="0.0" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
+      </Field>
+
+      <fieldset className="space-y-2">
+        <legend className="label mb-1.5">Submitted by</legend>
+        <label className={`flex items-start gap-2.5 text-sm ${haveRelayer ? "" : "opacity-50"}`}>
+          <input type="radio" className="mt-1 accent-[var(--color-copper)]" disabled={!haveRelayer} checked={viaRelayer} onChange={() => setUseRelayer(true)} />
+          <span>
+            The relayer <span className="text-ash">· recommended: your wallet never appears in the transaction</span>
+            {relayer === null && <span className="block text-xs text-ash">No relayer configured for this build.</span>}
+            {relayer === "error" && <span className="block text-xs text-danger">The relayer isn't reachable right now.</span>}
+          </span>
+        </label>
+        <label className="flex items-start gap-2.5 text-sm">
+          <input type="radio" className="mt-1 accent-[var(--color-copper)]" checked={!viaRelayer} onChange={() => setUseRelayer(false)} />
+          <span>
+            My connected wallet <span className="text-ash">· pays gas, and links your wallet to this spend</span>
+          </span>
+        </label>
+      </fieldset>
+
+      {!canSubmit ? (
+        <Button onClick={onConnect}>Connect a wallet to submit</Button>
+      ) : (
+        <Button busy={busy} disabled={!amount || !toOk} onClick={go}>
+          {kind === "send" ? "Send privately" : "Withdraw"}
+        </Button>
+      )}
+      {needsMerge && (
+        <Button variant="ghost" busy={busy} onClick={merge}>
+          Merge two {meta.symbol} notes first
+        </Button>
+      )}
+      <Steps steps={steps} />
+      {err && <Notice tone="error">{err}</Notice>}
+    </div>
+  );
+}
+
+function ReceivePanel({ wallet }: { wallet: PrivateWallet }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ash">
+        Share this address to be paid privately. It's long because it carries a post-quantum (ML-KEM) public key; short handles
+        come later. Senders only learn this address, never your balance.
+      </p>
+      <div className="flex items-center justify-between gap-3">
+        <span className="font-mono text-sm" title={wallet.address}>
+          {shortAddress(wallet.address)}
+        </span>
+        <Button
+          variant="ghost"
+          onClick={async () => {
+            await navigator.clipboard.writeText(wallet.address);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? "Copied" : "Copy address"}
+        </Button>
+      </div>
+      <pre className="max-h-48 overflow-auto rounded-md border border-rule bg-onyx p-3 font-mono text-[10px] leading-relaxed break-all whitespace-pre-wrap text-ash" data-testid="shor-address">
+        {wallet.address}
+      </pre>
+      <p className="text-xs text-ash">To receive to a normal 0x address instead, the sender withdraws to it.</p>
+    </div>
+  );
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@shorproof/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/fetch-crs.mjs && node scripts/sync-bb-wasm.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/fetch-crs.mjs && node scripts/sync-bb-wasm.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "fetch:crs": "node scripts/fetch-crs.mjs",
+    "sync:circuit": "node scripts/sync-circuit.mjs",
+    "sync:bb": "node scripts/sync-bb-wasm.mjs"
+  },
+  "dependencies": {
+    "@aztec/bb.js": "5.3.0",
+    "@noir-lang/noir_js": "1.0.0",
+    "@noir-lang/acvm_js": "1.0.0",
+    "@noir-lang/noirc_abi": "1.0.0",
+    "@shorproof/chain": "workspace:*",
+    "@shorproof/sdk": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
+  }
+}

@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+/* Shorproof brand tokens (marketing/BRAND.md): warm onyx, bone, one copper accent. No green. */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("./fonts/InstrumentSans-500.ttf") format("truetype");
+  font-weight: 400 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fragment Mono";
+  src: url("./fonts/FragmentMono-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bodoni Moda";
+  src: url("./fonts/BodoniModa-Display-500.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
+@theme {
+  --color-onyx: #0b0a09;
+  --color-graphite: #161412;
+  --color-rule: #2b2824;
+  --color-bone: #ede8df;
+  --color-ash: #9a948a;
+  --color-copper: #d9773f;
+  --color-danger: #e0644f;
+
+  --font-display: "Bodoni Moda", "Didot", "Bodoni 72", Georgia, serif;
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Fragment Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--color-onyx);
+  color: var(--color-bone);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--color-copper);
+  color: var(--color-onyx);
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--color-copper);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.serif {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ash);
+}
+
+.field {
+  width: 100%;
+  background: var(--color-onyx);
+  border: 1px solid var(--color-rule);
+  border-radius: 6px;
+  padding: 0.7rem 0.85rem;
+  color: var(--color-bone);
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+}
+.field:focus {
+  border-color: var(--color-copper);
+  outline: none;
+}
+.field::placeholder {
+  color: #5d5851;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
