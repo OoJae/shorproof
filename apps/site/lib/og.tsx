@@ -1,7 +1,7 @@
 import "server-only";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { latticeRing, rosette, strandPaths, type Projection } from "@/lib/guilloche";
+import { brokenCurves, latticeRing, rosette, strandPaths, type Projection } from "@/lib/guilloche";
 import { WORDMARK_D, WORDMARK_SMALL_D, WORDMARK_SMALL_VIEWBOX, WORDMARK_VIEWBOX } from "@/lib/wordmark";
 
 export const C = {
@@ -41,7 +41,7 @@ type SealOpts = {
   stroke?: string;
   width?: number;
   opacity?: number;
-  kind?: "ring" | "rosette";
+  kind?: "ring" | "rosette" | "curves";
 };
 
 export function sealImage({
@@ -56,7 +56,9 @@ export function sealImage({
   const paths =
     kind === "ring"
       ? strandPaths((k, n, t) => latticeRing(k, n, t), strands, samples, 100, projection)
-      : strandPaths((k, n, t) => rosette(k, n, t), strands, samples, 100, projection);
+      : kind === "rosette"
+        ? strandPaths((k, n, t) => rosette(k, n, t), strands, samples, 100, projection)
+        : strandPaths(brokenCurves, strands, samples, 100, projection, false); // open strands
   return uri(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g fill="none" stroke="${stroke}" stroke-width="${width}" stroke-opacity="${opacity}">${paths
       .map((d) => `<path d="${d}"/>`)

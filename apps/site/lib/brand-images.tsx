@@ -10,15 +10,72 @@ export const BRAND_IMAGES = {
   "token.png": { width: 1000, height: 1000, label: "Token image", use: "Pons launch form, wallets (1000×1000)" },
   "seal.png": { width: 1000, height: 1000, label: "Seal poster", use: "The 3D lattice seal, for posts (1000×1000)" },
   "mark.png": { width: 1024, height: 1024, label: "Mark", use: "Transparent PNG of the mark (1024×1024)" },
+  "story-1.png": { width: 1200, height: 675, label: "Story 01: Harvest now", use: "Thesis posts: today's elliptic-curve seal (1200×675)" },
+  "story-2.png": { width: 1200, height: 675, label: "Story 02: Decrypt later", use: "Thesis posts: Q-Day breaks the seal (1200×675)" },
+  "story-3.png": { width: 1200, height: 675, label: "Story 03: Shorproof", use: "Thesis posts: sealed with lattices and hashes (1200×675)" },
 } as const;
 export type BrandImageName = keyof typeof BRAND_IMAGES;
 
 const HYPHEN_BOTTOM = 28; // px above the span bottom; tuned by eye against the 44 px italic
 
+/** The site's three story chapters (app/page.tsx), one card each, with the seal in that state. */
+const STORY = {
+  "story-1.png": { n: "01", k: "HARVEST NOW", lines: ["Every private trade", "leaves a sealed note."], seal: "rosette" },
+  "story-2.png": { n: "02", k: "DECRYPT LATER", lines: ["Q-Day breaks", "the seal."], seal: "curves" },
+  "story-3.png": { n: "03", k: "SHORPROOF", lines: ["Sealed with lattices", "and hashes."], seal: "ring" },
+} as const;
+
+/** One title line; "Q-Day" gets a drawn hyphen (the display cut's is a 4/2000 em hairline). */
+function TitleLine({ text, size }: { text: string; size: number }) {
+  if (!text.startsWith("Q-Day")) return <div style={{ display: "flex" }}>{text}</div>;
+  return (
+    <div style={{ display: "flex", alignItems: "flex-end" }}>
+      <span>Q</span>
+      <span style={{ display: "flex", position: "relative", width: size * 0.36, height: size }}>
+        <span style={{ position: "absolute", left: size * 0.08, bottom: size * STORY_HYPHEN_EM, width: size * 0.24, height: Math.max(2, size * 0.028), background: C.bone }} />
+      </span>
+      <span>{text.slice(2)}</span>
+    </div>
+  );
+}
+const STORY_HYPHEN_EM = 0.42; // hyphen bottom above the line box bottom, in em, at lineHeight 1; tuned by eye
+
 export async function renderBrandImage(name: BrandImageName) {
   const { width, height } = BRAND_IMAGES[name];
   const fonts = await ogFonts();
   const opts = { width, height, fonts };
+
+  if (name in STORY) {
+    const s = STORY[name as keyof typeof STORY];
+    const size = 62;
+    const seal =
+      s.seal === "rosette"
+        ? sealImage({ kind: "rosette", strands: 40, projection: { tiltX: -0.35, spin: 0.2, dist: 3.4 }, width: 0.14, opacity: 0.8 })
+        : s.seal === "curves"
+          ? sealImage({ kind: "curves", strands: 54, samples: 240, projection: { tiltX: -0.3, spin: 0.3, dist: 3.4 }, width: 0.18, opacity: 0.85 })
+          : sealImage({ strands: 44, width: 0.12, opacity: 0.7 });
+    return new ImageResponse(
+      (
+        <div style={{ width: "100%", height: "100%", display: "flex", background: C.onyx, position: "relative" }}>
+          <img src={seal} width={600} height={600} style={{ position: "absolute", left: 630, top: 38 }} alt="" />
+          <div style={{ position: "absolute", left: 72, top: 64, display: "flex", alignItems: "center" }}>
+            <img src={markImage()} width={30} height={30} alt="" />
+            <img src={wordmarkImage({ small: true })} width={Math.round(18 * WORDMARK_SMALL_ASPECT)} height={18} style={{ marginLeft: 14 }} alt="" />
+          </div>
+          <div style={{ position: "absolute", left: 72, top: 230, display: "flex", flexDirection: "column" }}>
+            <div style={{ fontFamily: "Fragment", fontSize: 18, letterSpacing: 3.5, color: C.copper }}>{`${s.n} · ${s.k}`}</div>
+            <div style={{ marginTop: 26, display: "flex", flexDirection: "column", fontFamily: "Bodoni", fontSize: size, lineHeight: 1, letterSpacing: -2, color: C.bone }}>
+              {s.lines.map((l) => (
+                <TitleLine key={l} text={l} size={size} />
+              ))}
+            </div>
+          </div>
+          <div style={{ position: "absolute", left: 72, bottom: 56, fontFamily: "Fragment", fontSize: 16, letterSpacing: 3, color: C.ash }}>SHORPROOF.DEV</div>
+        </div>
+      ),
+      opts,
+    );
+  }
 
   if (name === "mark.png") {
     return new ImageResponse(
