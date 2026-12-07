@@ -12,3 +12,4 @@ pub global T_POLICY: Field = 0x53500008; // agent policy (owner + params)
 pub global T_PARAMS: Field = 0x53500009; // agent policy parameters
 pub global T_TICKET: Field = 0x5350000a; // epoch ticket (per-epoch swap quota)
 pub global T_SWAP_RHO: Field = 0x5350000b; // randomness of swap outputs
+pub global T_SWAP_HINT: Field = 0x5350000c; // pad for a swap's published change value

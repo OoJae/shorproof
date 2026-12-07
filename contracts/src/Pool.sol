@@ -110,6 +110,7 @@ contract Pool is PoseidonMerkleTree {
         uint256 root;
         uint256[2] nullifiers;
         uint256 changeCommitment; // change note in tokenIn
+        uint256 changeHint; // change value + P2(T_SWAP_HINT, nk, nf_0): the key holder can open the change
         uint256 outPartial; // private half of the output note; completed with the measured amount
         address tokenIn;
         address tokenOut;
@@ -166,19 +167,24 @@ contract Pool is PoseidonMerkleTree {
     event Unshielded(
         address indexed token, address indexed recipient, uint256 amount, address relayer, uint256 fee
     );
+    /// @notice What a wallet needs to find a swap's two leaves (change at firstLeafIndex, output
+    ///         at firstLeafIndex + 1): the spent nullifiers tell it the swap is its own; rho comes
+    ///         from nk and nullifiers[0]; the change value from changeHint; the output value is amountOut.
+    struct SwapRecord {
+        uint256[2] nullifiers;
+        uint256 changeCommitment;
+        uint256 changeHint;
+        uint256 outCommitment;
+        uint256 amountIn;
+        uint256 amountOut;
+        address relayer;
+        uint256 fee;
+        uint256 ticket;
+        bytes32 routeId;
+    }
+
     event Swapped(
-        uint256 indexed firstLeafIndex,
-        uint256[2] nullifiers,
-        uint256 changeCommitment,
-        uint256 outCommitment,
-        address indexed tokenIn,
-        address indexed tokenOut,
-        uint256 amountIn,
-        uint256 amountOut,
-        address relayer,
-        uint256 fee,
-        uint256 ticket,
-        bytes32 routeId
+        uint256 indexed firstLeafIndex, address indexed tokenIn, address indexed tokenOut, SwapRecord swap
     );
     event RouteQueued(bytes32 indexed routeId, bytes route, uint256 eta);
     event RouteAllowed(bytes32 indexed routeId, bytes route);
@@ -401,20 +407,18 @@ contract Pool is PoseidonMerkleTree {
         uint256 first = _insertLeaf(s.changeCommitment);
         _insertLeaf(outCm);
         _updateRoot();
-        emit Swapped(
-            first,
-            s.nullifiers,
-            s.changeCommitment,
-            outCm,
-            s.tokenIn,
-            s.tokenOut,
-            s.amountIn,
-            amountOut,
-            s.relayer,
-            s.fee,
-            s.ticket,
-            routeId
-        );
+        SwapRecord memory r;
+        r.nullifiers = s.nullifiers;
+        r.changeCommitment = s.changeCommitment;
+        r.changeHint = s.changeHint;
+        r.outCommitment = outCm;
+        r.amountIn = s.amountIn;
+        r.amountOut = amountOut;
+        r.relayer = s.relayer;
+        r.fee = s.fee;
+        r.ticket = s.ticket;
+        r.routeId = routeId;
+        emit Swapped(first, s.tokenIn, s.tokenOut, r);
     }
 
     function _checkSwap(SwapTx calldata s) private view returns (bytes32 routeId) {
@@ -429,7 +433,7 @@ contract Pool is PoseidonMerkleTree {
         if (s.fee != 0 && s.relayer == address(0)) revert ZeroRelayer();
         routeId = keccak256(s.route);
         if (!routeAllowed[routeId]) revert RouteNotAllowed();
-        if (s.changeCommitment >= P || s.outPartial >= P || s.ticket >= P) revert NotInField();
+        if (s.changeCommitment >= P || s.changeHint >= P || s.outPartial >= P || s.ticket >= P) revert NotInField();
         for (uint256 i; i < 2; ++i) {
             if (s.nullifiers[i] >= P) revert NotInField();
             if (nullifierSpent[s.nullifiers[i]]) revert NullifierAlreadySpent();
@@ -456,21 +460,22 @@ contract Pool is PoseidonMerkleTree {
     }
 
     function _swapPublicInputs(SwapTx calldata s, bytes32 routeId) private view returns (bytes32[] memory pi) {
-        pi = new bytes32[](14);
+        pi = new bytes32[](15);
         pi[0] = bytes32(s.root);
         pi[1] = bytes32(s.nullifiers[0]);
         pi[2] = bytes32(s.nullifiers[1]);
         pi[3] = bytes32(s.changeCommitment);
-        pi[4] = bytes32(s.outPartial);
-        pi[5] = bytes32(uint256(uint160(s.tokenIn)));
-        pi[6] = bytes32(uint256(uint160(s.tokenOut)));
-        pi[7] = bytes32(uint256(s.amountIn));
-        pi[8] = bytes32(uint256(s.minAmountOut));
-        pi[9] = bytes32(uint256(s.fee));
-        pi[10] = bytes32(uint256(routeId) % P);
-        pi[11] = bytes32(uint256(s.epoch));
-        pi[12] = bytes32(s.ticket);
-        pi[13] = bytes32(swapExtHash(s.relayer, s.deadline));
+        pi[4] = bytes32(s.changeHint);
+        pi[5] = bytes32(s.outPartial);
+        pi[6] = bytes32(uint256(uint160(s.tokenIn)));
+        pi[7] = bytes32(uint256(uint160(s.tokenOut)));
+        pi[8] = bytes32(uint256(s.amountIn));
+        pi[9] = bytes32(uint256(s.minAmountOut));
+        pi[10] = bytes32(uint256(s.fee));
+        pi[11] = bytes32(uint256(routeId) % P);
+        pi[12] = bytes32(uint256(s.epoch));
+        pi[13] = bytes32(s.ticket);
+        pi[14] = bytes32(swapExtHash(s.relayer, s.deadline));
     }
 
     // ---------------------------------------------------------------- admin: swap routes

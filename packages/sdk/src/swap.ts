@@ -17,6 +17,7 @@ import {
   nullifier,
   partialCommitment,
   type SpendingKeys,
+  swapHintMask,
   swapRho,
 } from "./notes";
 import { type AgentPolicy, epochTicket, paramsHash, policyHash, policySlots, routeField } from "./policy";
@@ -53,6 +54,8 @@ export interface SwapPublic {
   root: bigint;
   nullifiers: [bigint, bigint];
   changeCommitment: bigint;
+  /** change_value + P2(T_SWAP_HINT, nk, nf_0) mod p: lets the key holder open the change. */
+  changeHint: bigint;
   outPartial: bigint;
   assetIn: bigint;
   assetOut: bigint;
@@ -73,9 +76,22 @@ export function swapExtHash(ext: SwapExt): bigint {
   return BigInt(bytesToHex(keccak_256(packed))) % FIELD_MODULUS;
 }
 
+/** change_hint for a change value. */
+export const swapChangeHint = (nk: bigint, nf0: bigint, changeValue: bigint): bigint =>
+  (changeValue + swapHintMask(nk, nf0)) % FIELD_MODULUS;
+
+/**
+ * The change value from a Swapped event's hint, knowing only nk. Null if the result isn't a u128,
+ * which means the swap wasn't made with this nk.
+ */
+export function recoverChangeValue(nk: bigint, nf0: bigint, changeHint: bigint): bigint | null {
+  const v = (((changeHint - swapHintMask(nk, nf0)) % FIELD_MODULUS) + FIELD_MODULUS) % FIELD_MODULUS;
+  return v <= MAX_VALUE ? v : null;
+}
+
 /** The two notes a swap creates, once `amountOut` is known (from the Swapped event). */
 export function swapOutputs(
-  keys: SpendingKeys,
+  keys: Pick<SpendingKeys, "npk" | "nk">,
   nf0: bigint,
   policy: bigint,
   assetIn: bigint,
@@ -152,6 +168,7 @@ export function buildSwap(req: SwapRequest): {
     root: tree.root(),
     nullifiers: [nfs[0]!, nfs[1]!],
     changeCommitment: noteCommitment(change),
+    changeHint: swapChangeHint(keys.nk, nfs[0]!, changeValue),
     outPartial: partialCommitment(keys.npk, swapRho(keys.nk, nfs[0]!, 1), notePolicy),
     assetIn,
     assetOut,
@@ -171,6 +188,7 @@ export function buildSwap(req: SwapRequest): {
     root: f(pub.root),
     nullifiers: pub.nullifiers.map(f),
     change_commitment: f(pub.changeCommitment),
+    change_hint: f(pub.changeHint),
     out_partial: f(pub.outPartial),
     asset_in: f(assetIn),
     asset_out: f(assetOut),
@@ -218,12 +236,13 @@ export function buildSwap(req: SwapRequest): {
   };
 }
 
-/** The 14 public inputs in circuit order, as the verifier's bytes32[]. */
+/** The 15 public inputs in circuit order, as the verifier's bytes32[]. */
 export const swapPublicInputsArray = (p: SwapPublic): bigint[] => [
   p.root,
   p.nullifiers[0],
   p.nullifiers[1],
   p.changeCommitment,
+  p.changeHint,
   p.outPartial,
   p.assetIn,
   p.assetOut,

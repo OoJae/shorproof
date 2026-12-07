@@ -3,7 +3,8 @@ import type { PublicClient } from "viem";
 import { accountFromEntropy, addressOf } from "../src/account";
 import { RpcBehindError, syncFromChain } from "../src/chainSync";
 import { type Note, noteCommitment, nullifier, randomField } from "../src/notes";
-import { NoteScanner, sealOpening } from "../src/scanner";
+import { NoteScanner, sealOpening, swapFromWire, swapToWire, type SwapLeafInfo } from "../src/scanner";
+import { swapChangeHint, swapOutputs } from "../src/swap";
 import { bytesToHex } from "../src/joinsplit";
 import { MerkleTree } from "../src/tree";
 
@@ -12,7 +13,7 @@ const me = accountFromEntropy(new Uint8Array(32).fill(1), "testnet");
 const other = accountFromEntropy(new Uint8Array(32).fill(2), "testnet");
 const asset = 0xc9f9c86933092bbbfff3ccb4b105a4a94bf3bd4en;
 
-type Log = { eventName: "Shielded" | "Transacted"; blockNumber: bigint; logIndex: number; args: Record<string, unknown> };
+type Log = { eventName: "Shielded" | "Transacted" | "Swapped"; blockNumber: bigint; logIndex: number; args: Record<string, unknown> };
 
 /** A pool history: who owns each leaf, plus the logs a real Pool would emit. */
 function history() {
@@ -104,5 +105,107 @@ describe("syncFromChain", () => {
     await expect(
       syncFromChain(fakeClient(h.logs, 11n, h.tree.root()), POOL, { deployBlock: 5n }, scanner(), new Set(), { minBlock: 12n }),
     ).rejects.toBeInstanceOf(RpcBehindError);
+  });
+});
+
+describe("syncFromChain with swaps (Pool v2)", () => {
+  const assetOut = 0x71178bac73cbeb415514eb542a8995b82669778dn;
+  const tokenIn = `0x${asset.toString(16).padStart(40, "0")}`;
+  const tokenOut = `0x${assetOut.toString(16).padStart(40, "0")}`;
+
+  /** A Swapped log exactly as viem decodes Pool v2's event. */
+  function swapLog(block: bigint, first: number, nfs: [bigint, bigint], changeCm: bigint, hint: bigint, outCm: bigint, amountIn: bigint, amountOut: bigint, fee: bigint, ticket: bigint): Log {
+    return {
+      eventName: "Swapped",
+      blockNumber: block,
+      logIndex: 0,
+      args: {
+        firstLeafIndex: BigInt(first),
+        tokenIn,
+        tokenOut,
+        swap: { nullifiers: nfs, changeCommitment: changeCm, changeHint: hint, outCommitment: outCm, amountIn, amountOut, relayer: POOL, fee, ticket, routeId: "0x00" },
+      },
+    };
+  }
+
+  /**
+   * Leaf 0: my 7-unit note. Leaf 1: a note under my key I never saw (value 1000, no usable
+   * ciphertext), as a misbehaving agent would add. Block 12 swaps both (amount 4, fee 1): change
+   * 1002 at leaf 2, output 3 at leaf 3. Block 13 swaps the change again. Block 14 is someone
+   * else's swap.
+   */
+  function swapHistory() {
+    const tree = new MerkleTree();
+    const logs: Log[] = [];
+    const mineNote: Note = { npk: me.spend.npk, asset, value: 7n, rho: randomField(), policyHash: 0n };
+    const hidden: Note = { npk: me.spend.npk, asset, value: 1000n, rho: randomField(), policyHash: 0n };
+    const cm0 = noteCommitment(mineNote);
+    const cm1 = noteCommitment(hidden);
+    logs.push({ eventName: "Shielded", blockNumber: 10n, logIndex: 0, args: { leafIndex: 0n, commitment: cm0, encryptedNote: bytesToHex(sealOpening(addressOf(me).kemPublicKey, mineNote, cm0)) } });
+    logs.push({ eventName: "Shielded", blockNumber: 11n, logIndex: 0, args: { leafIndex: 1n, commitment: cm1, encryptedNote: "0x" } });
+    tree.insert(cm0);
+    tree.insert(cm1);
+
+    const nf0 = nullifier(me.spend.nk, cm0, 0);
+    const nf1 = nullifier(me.spend.nk, cm1, 1);
+    const change1 = 7n + 1000n - 4n - 1n;
+    const o1 = swapOutputs(me.spend, nf0, 0n, asset, change1, assetOut, 3n);
+    logs.push(swapLog(12n, 2, [nf0, nf1], noteCommitment(o1.change), swapChangeHint(me.spend.nk, nf0, change1), noteCommitment(o1.out), 4n, 3n, 1n, 111n));
+    tree.insert(noteCommitment(o1.change));
+    tree.insert(noteCommitment(o1.out));
+
+    // Spend the change (leaf 2) with a zero-value padding input.
+    const nf2 = nullifier(me.spend.nk, noteCommitment(o1.change), 2);
+    const change2 = change1 - 500n - 2n;
+    const o2 = swapOutputs(me.spend, nf2, 0n, asset, change2, assetOut, 490n);
+    logs.push(swapLog(13n, 4, [nf2, 424242n], noteCommitment(o2.change), swapChangeHint(me.spend.nk, nf2, change2), noteCommitment(o2.out), 500n, 490n, 2n, 222n));
+    tree.insert(noteCommitment(o2.change));
+    tree.insert(noteCommitment(o2.out));
+
+    // Someone else's swap.
+    const nfX = nullifier(other.spend.nk, 77n, 9);
+    const oX = swapOutputs(other.spend, nfX, 0n, asset, 5n, assetOut, 6n);
+    logs.push(swapLog(14n, 6, [nfX, 1n], noteCommitment(oX.change), swapChangeHint(other.spend.nk, nfX, 5n), noteCommitment(oX.out), 1n, 6n, 0n, 333n));
+    tree.insert(noteCommitment(oX.change));
+    tree.insert(noteCommitment(oX.out));
+    return { tree, logs, nf0, nf1, nf2 };
+  }
+
+  it("rebuilds my swap outputs, even next to an input I never saw, and follows chained swaps", async () => {
+    const h = swapHistory();
+    const s = scanner();
+    const spent = new Set<bigint>();
+    await syncFromChain(fakeClient(h.logs, 20n, h.tree.root()), POOL, { deployBlock: 5n }, s, spent);
+    expect(s.tree.root()).toBe(h.tree.root());
+    expect(s.owned().map((o) => [o.position, o.note.value])).toEqual([
+      [0, 7n],
+      [2, 1002n], // change: recovered from the hint, not from the inputs
+      [3, 3n],
+      [4, 500n],
+      [5, 490n],
+    ]);
+    for (const nf of [h.nf0, h.nf1, h.nf2]) expect(spent.has(nf)).toBe(true);
+    expect(s.unspent(spent).map((o) => o.position)).toEqual([3, 4, 5]);
+    expect([...s.usedTickets]).toEqual([111n, 222n, 333n]);
+  });
+
+  it("ignores swap data that doesn't reproduce the on-chain commitments", () => {
+    const h = swapHistory();
+    const s = scanner();
+    const shield = h.logs[0]!.args;
+    s.ingest(0, [{ cm: shield.commitment as bigint, ct: Uint8Array.from(Buffer.from((shield.encryptedNote as string).slice(2), "hex")) }]);
+    s.ingest(1, [{ cm: h.logs[1]!.args.commitment as bigint }]);
+    const r = h.logs[2]!.args.swap as { changeCommitment: bigint; outCommitment: bigint; changeHint: bigint };
+    const forged: SwapLeafInfo = { nullifiers: [h.nf0, h.nf1], changeHint: r.changeHint + 1n, assetIn: asset, assetOut, amountIn: 4n, amountOut: 4n, fee: 1n, ticket: 1n };
+    s.ingest(2, [
+      { cm: r.changeCommitment, swap: forged },
+      { cm: r.outCommitment, swap: { ...forged, amountOut: 2n ** 200n } },
+    ]);
+    expect(s.owned().map((o) => o.position)).toEqual([0]);
+  });
+
+  it("swap data round-trips through the indexer wire format", () => {
+    const info: SwapLeafInfo = { nullifiers: [1n, 2n], changeHint: 3n, assetIn: asset, assetOut, amountIn: 4n, amountOut: 5n, fee: 6n, ticket: 7n };
+    expect(swapFromWire(JSON.parse(JSON.stringify(swapToWire(info))))).toEqual(info);
   });
 });

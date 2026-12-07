@@ -1,7 +1,7 @@
 /**
  * Sync a wallet straight from Pool events over any RPC, with no indexer.
  *
- * Reads EVERY `Shielded` and `Transacted` log, so the RPC sees the same range queries from every
+ * Reads EVERY `Shielded`, `Transacted` and `Swapped` log, so the RPC sees the same range queries from every
  * wallet. Spent nullifiers come from the same logs, and there are no per-note `nullifierSpent`
  * calls that would tell the RPC which notes are yours. The rebuilt root must equal
  * `Pool.currentRoot()` at the synced block before anything is trusted.
@@ -13,7 +13,7 @@
 import type { PublicClient } from "viem";
 import { poolAbi } from "./abi/pool";
 import { hexToBytes, type Hex } from "./joinsplit";
-import type { NoteScanner } from "./scanner";
+import type { LeafInput, NoteScanner, SwapLeafInfo } from "./scanner";
 
 export interface ChainCursor {
   /** Next block to read. */
@@ -36,7 +36,7 @@ interface LeafBatch {
   block: bigint;
   logIndex: number;
   first: number;
-  leaves: { cm: bigint; ct: Uint8Array }[];
+  leaves: LeafInput[];
   nullifiers: bigint[];
 }
 
@@ -59,9 +59,10 @@ export async function syncFromChain(
   const batches: LeafBatch[] = [];
   for (let lo = start; lo <= latest; lo += chunk) {
     const hi = lo + chunk - 1n > latest ? latest : lo + chunk - 1n;
-    const [shielded, transacted] = await Promise.all([
+    const [shielded, transacted, swapped] = await Promise.all([
       client.getContractEvents({ address: pool, abi: poolAbi, eventName: "Shielded", fromBlock: lo, toBlock: hi, strict: true }),
       client.getContractEvents({ address: pool, abi: poolAbi, eventName: "Transacted", fromBlock: lo, toBlock: hi, strict: true }),
+      client.getContractEvents({ address: pool, abi: poolAbi, eventName: "Swapped", fromBlock: lo, toBlock: hi, strict: true }),
     ]);
     for (const l of shielded) {
       batches.push({
@@ -79,6 +80,29 @@ export async function syncFromChain(
         first: Number(l.args.firstLeafIndex),
         leaves: l.args.commitments.map((cm, i) => ({ cm, ct: hexToBytes(l.args.encryptedOutputs[i]!) })),
         nullifiers: [...l.args.nullifiers],
+      });
+    }
+    for (const l of swapped) {
+      const r = l.args.swap;
+      const swap: SwapLeafInfo = {
+        nullifiers: [r.nullifiers[0], r.nullifiers[1]],
+        changeHint: r.changeHint,
+        assetIn: BigInt(l.args.tokenIn),
+        assetOut: BigInt(l.args.tokenOut),
+        amountIn: r.amountIn,
+        amountOut: r.amountOut,
+        fee: r.fee,
+        ticket: r.ticket,
+      };
+      batches.push({
+        block: l.blockNumber,
+        logIndex: l.logIndex,
+        first: Number(l.args.firstLeafIndex),
+        leaves: [
+          { cm: r.changeCommitment, swap },
+          { cm: r.outCommitment, swap },
+        ],
+        nullifiers: [r.nullifiers[0], r.nullifiers[1]],
       });
     }
     opts.onProgress?.(hi - start + 1n, latest - start + 1n);

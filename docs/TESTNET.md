@@ -16,7 +16,7 @@ v0 plus the emergency layer: guardian pause, per-asset outflow limits with an ex
 
 - **Owner and guardian:** both are the testnet deployer.
 - **Listed assets:** the same five test stocks. Each has a deposit cap of 1,000 shares and an outflow bucket of 250 shares refilling 250 shares a day.
-- **Deploy:** 11 transactions, 14.7M gas in total. The script is `contracts/script/DeployPool.s.sol`; its broadcast log is in `contracts/broadcast/`.
+- **Deploy:** 11 transactions, 14.7M gas in total. The script was `contracts/script/DeployPool.s.sol` (as of commit 84b938e; now retired in favour of `DeployPoolV2.s.sol`); its broadcast log is in `contracts/broadcast/`.
 
 ### Public endpoints (live 2026-12-07)
 - **Wallet:** https://app.shorproof.dev (static build of `apps/web`, [WEB.md](WEB.md)).
@@ -48,7 +48,7 @@ Compared with v0, a v1 spend costs about 1% more gas (one extra storage read and
 | RelationsLib / ZKTranscriptLib | `0xf9633B9a37F3f6E2B753E2DB24Fba81aDAc9545d` / `0x17523658EE195db7D4bAce3b3128D404Dc850f19` |
 
 Listed assets (raw-unit cap of 1,000 shares each): the faucet's test TSLA, AMD, AMZN, NFLX and PLTR.
-Deploy script: `contracts/script/DeployPool.s.sol`. It refuses any chain except 46630.
+Deploy script: `contracts/script/DeployPool.s.sol` at commit 84b938e (retired; Pool v2 uses `DeployPoolV2.s.sol`). It refused any chain except 46630.
 
 ## End-to-end run: real test TSLA, real proofs
 `pnpm --filter @shorproof/sdk e2e:testnet` ([script](../packages/sdk/scripts/e2e-testnet.ts)):

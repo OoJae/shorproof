@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.30;
 
-import {Test, console2} from "forge-std/Test.sol";
+import {Test, Vm, console2} from "forge-std/Test.sol";
 import {Pool} from "../src/Pool.sol";
 import {VerifierRegistry} from "../src/verifiers/VerifierRegistry.sol";
 import {Canaries} from "../src/emergency/Canaries.sol";
@@ -70,8 +70,13 @@ abstract contract SwapBase is Test {
     bytes internal route;
     uint256 internal epochStart;
 
+    /// Fixture directory under test/fixtures (the owner scenario by default).
+    function _fixture() internal pure virtual returns (string memory) {
+        return "swap";
+    }
+
     function _deploy(address swapVerifier, address adapterOverride) internal {
-        sc = vm.readFile("test/fixtures/swap/scenario.json");
+        sc = vm.readFile(string.concat("test/fixtures/", _fixture(), "/scenario.json"));
         vm.chainId(vm.parseJsonUint(sc, ".chainId"));
         route = vm.parseJsonBytes(sc, ".route");
         address poolAddr = vm.parseJsonAddress(sc, ".pool");
@@ -121,11 +126,12 @@ abstract contract SwapBase is Test {
     }
 
     function _swapTx() internal view returns (Pool.SwapTx memory s) {
-        s.proof = vm.readFileBinary("test/fixtures/swap/proof");
+        s.proof = vm.readFileBinary(string.concat("test/fixtures/", _fixture(), "/proof"));
         s.root = vm.parseJsonUint(sc, ".rootAfterShield");
         uint256[] memory nf = vm.parseJsonUintArray(sc, ".nullifiers");
         s.nullifiers = [nf[0], nf[1]];
         s.changeCommitment = vm.parseJsonUint(sc, ".changeCommitment");
+        s.changeHint = vm.parseJsonUint(sc, ".changeHint");
         s.outPartial = vm.parseJsonUint(sc, ".outPartial");
         s.tokenIn = address(tIn);
         s.tokenOut = address(tOut);
@@ -173,6 +179,40 @@ contract PoolSwapTest is SwapBase {
         assertTrue(pool.nullifierSpent(s.nullifiers[0]) && pool.nullifierSpent(s.nullifiers[1]));
         assertTrue(pool.ticketUsed(s.ticket));
         assertEq(pool.nextLeafIndex(), 3, "shield + change + output");
+    }
+
+    function test_swappedEventCarriesTheChangeHint() public {
+        Pool.SwapTx memory s = _swapTx();
+        vm.recordLogs();
+        pool.swap(s);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool found;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(pool) || logs[i].topics[0] != Pool.Swapped.selector) continue;
+            Pool.SwapRecord memory r = abi.decode(logs[i].data, (Pool.SwapRecord));
+            assertEq(uint256(logs[i].topics[1]), 1, "first leaf: after the shield at 0");
+            assertEq(r.nullifiers[0], s.nullifiers[0], "nullifier 0");
+            assertEq(r.changeCommitment, s.changeCommitment, "change commitment");
+            assertEq(r.changeHint, s.changeHint, "change hint");
+            assertEq(r.fee, s.fee, "fee");
+            assertEq(r.ticket, s.ticket, "ticket");
+            found = true;
+        }
+        assertTrue(found, "Swapped emitted");
+    }
+
+    function test_tamperedChangeHintRejected() public {
+        Pool.SwapTx memory s = _swapTx();
+        s.changeHint += 1;
+        vm.expectRevert();
+        pool.swap(s);
+    }
+
+    function test_changeHintOutsideFieldRejected() public {
+        Pool.SwapTx memory s = _swapTx();
+        s.changeHint += Poseidon2.P; // the same value mod p must not pass as a second encoding
+        vm.expectRevert(Pool.NotInField.selector);
+        pool.swap(s);
     }
 
     function test_replayRejected() public {
@@ -253,6 +293,38 @@ contract PoolSwapTest is SwapBase {
         pool.pause(1 days);
         vm.expectRevert(Pool.Paused.selector);
         pool.swap(_swapTx());
+    }
+}
+
+/// The agent path with a real proof: a note under an agent policy (owner 0x1234, agent key
+/// 0x7777, test keys) swapped within the policy (fixtures/swap-agent, ticket k = 2 of 5).
+contract PoolSwapAgentTest is SwapBase {
+    function _fixture() internal pure override returns (string memory) {
+        return "swap-agent";
+    }
+
+    function setUp() public {
+        _deploy(address(new SwapVerifier()), address(0));
+    }
+
+    function test_realProof_agentSwapWithinPolicy() public {
+        assertEq(pool.currentRoot(), vm.parseJsonUint(sc, ".rootAfterShield"), "root after shield");
+        assertTrue(vm.parseJsonUint(sc, ".notePolicy") != 0, "fixture is a policy note");
+        Pool.SwapTx memory s = _swapTx();
+        vm.prank(s.relayer);
+        uint256 out = pool.swap(s);
+        assertGe(out, s.minAmountOut, "min out");
+        assertEq(tIn.balanceOf(address(pool)), 59e18, "100 - 40 swapped - 1 fee");
+        assertEq(tOut.balanceOf(address(pool)), out, "output custody");
+        assertTrue(pool.ticketUsed(s.ticket));
+        assertEq(pool.nextLeafIndex(), 3, "shield + change + output");
+    }
+
+    function test_agentProofDoesNotVerifyWithOwnerTicket() public {
+        Pool.SwapTx memory s = _swapTx();
+        s.ticket = vm.parseJsonUint(vm.readFile("test/fixtures/swap/scenario.json"), ".ticket");
+        vm.expectRevert();
+        pool.swap(s);
     }
 }
 

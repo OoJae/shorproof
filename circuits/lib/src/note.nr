@@ -43,8 +43,18 @@ pub fn nullifier(nk: Field, cm: Field, position: u32) -> Field {
 
 /// Randomness of a swap's outputs (i = 0 change, 1 output), fixed by the spender's nk and the
 /// first nullifier. Enforced in the swap circuit, so whoever holds the note key (including an
-/// owner who derived an agent's key) can always find and open swap outputs: an agent can't
-/// strand them behind randomness only it knows.
+/// owner who derived an agent's key) can find swap outputs: an agent can't hide them behind
+/// randomness only it knows.
 pub fn swap_rho(nk: Field, nf0: Field, i: Field) -> Field {
     Poseidon2::hash([crate::domains::T_SWAP_RHO, nk, nf0, i], 4)
+}
+
+/// One-time pad for a swap's change value: the swap publishes
+/// `change_hint = change_value + swap_hint_mask(nk, nf_0)`. Whoever holds nk recovers the value
+/// without knowing the inputs. Without it, an agent could spend a note the owner has never seen
+/// (one it made itself, with npk_A and the same policy) alongside the owner's, and the change
+/// would sit behind a value only the agent knows: the owner could neither revoke nor claim it.
+/// nf_0 never repeats, so no pad is reused; without nk the hint looks uniformly random.
+pub fn swap_hint_mask(nk: Field, nf0: Field) -> Field {
+    Poseidon2::hash([crate::domains::T_SWAP_HINT, nk, nf0], 3)
 }

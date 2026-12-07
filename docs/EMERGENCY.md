@@ -111,7 +111,7 @@ These properties are fuzzed in `contracts/test/EmergencyInvariants.t.sol` (`inva
 
 ## What a hatch claim reveals
 A reveal publishes `sk`. That is more than one note:
-- **History linkage.** `nk = P2(T_NK, sk)` becomes public. For every leaf, anyone can compute `P2(T_NF, nk, cm, pos)` and match it against the spent nullifiers, which links every note this key ever spent in the pool, and therefore the transactions that spent them. (Unspent notes and encrypted outputs stay private as long as the X-Wing seed is independent of `sk`, as the SDK does today.)
+- **History linkage.** `nk = P2(T_NK, sk)` becomes public. For every leaf, anyone can compute `P2(T_NF, nk, cm, pos)` and match it against the spent nullifiers, which links every note this key ever spent in the pool, and therefore the transactions that spent them. (Transfer outputs to the key stay private as long as the X-Wing seed is independent of `sk`, as the SDK does today. Swap outputs don't: their rho and change value derive from `nk`, so every swap output of the key becomes linkable, spent or not. See "After a hatch claim" in [SWAP.md](SWAP.md).)
 - **Spending authority elsewhere.** From Pool v2 on, the SDK derives keys per (chain, pool), so a revealed `sk` spends nothing in any other pool or on the other network (see "Keys" in [ARCHITECTURE.md](ARCHITECTURE.md)). Pool v1 (testnet only) uses the older per-chain keys, so a v1 reveal would expose that phrase's notes in any other pool using the legacy derivation; the SDK only uses it for v1. This is a wallet rule, not something the contracts can enforce: a wallet that reused one `sk` across pools would bring the risk back.
 - **Wallet rules:**
   - Commit for **all** notes of a phrase before revealing **any** of them.

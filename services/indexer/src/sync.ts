@@ -1,9 +1,9 @@
 import type { PublicClient } from "viem";
-import { poolAbi, type Hex } from "@shorproof/sdk";
+import { poolAbi, type Hex, type SwapLeafInfo } from "@shorproof/sdk";
 import type { IndexerConfig } from "./config";
 import { PoolState, type PoolEvent } from "./state";
 
-/** Fetch and decode Shielded + Transacted logs in [from, to], chunked. */
+/** Fetch and decode Shielded, Transacted and Swapped logs in [from, to], chunked. */
 export async function fetchEvents(
   pub: PublicClient,
   pool: Hex,
@@ -14,9 +14,10 @@ export async function fetchEvents(
   const out: PoolEvent[] = [];
   for (let a = from; a <= to; a += chunk) {
     const b = a + chunk - 1n > to ? to : a + chunk - 1n;
-    const [shielded, transacted] = await Promise.all([
+    const [shielded, transacted, swapped] = await Promise.all([
       pub.getContractEvents({ address: pool, abi: poolAbi, eventName: "Shielded", fromBlock: a, toBlock: b, strict: true }),
       pub.getContractEvents({ address: pool, abi: poolAbi, eventName: "Transacted", fromBlock: a, toBlock: b, strict: true }),
+      pub.getContractEvents({ address: pool, abi: poolAbi, eventName: "Swapped", fromBlock: a, toBlock: b, strict: true }),
     ]);
     for (const l of shielded) {
       out.push({
@@ -34,6 +35,29 @@ export async function fetchEvents(
         firstLeaf: Number(l.args.firstLeafIndex),
         leaves: l.args.commitments.map((cm, i) => ({ cm, ct: l.args.encryptedOutputs[i]! })),
         nullifiers: [...l.args.nullifiers],
+      });
+    }
+    for (const l of swapped) {
+      const r = l.args.swap;
+      const swap: SwapLeafInfo = {
+        nullifiers: [r.nullifiers[0], r.nullifiers[1]],
+        changeHint: r.changeHint,
+        assetIn: BigInt(l.args.tokenIn),
+        assetOut: BigInt(l.args.tokenOut),
+        amountIn: r.amountIn,
+        amountOut: r.amountOut,
+        fee: r.fee,
+        ticket: r.ticket,
+      };
+      out.push({
+        block: l.blockNumber,
+        logIndex: l.logIndex,
+        firstLeaf: Number(l.args.firstLeafIndex),
+        leaves: [
+          { cm: r.changeCommitment, ct: "0x", swap },
+          { cm: r.outCommitment, ct: "0x", swap },
+        ],
+        nullifiers: [r.nullifiers[0], r.nullifiers[1]],
       });
     }
   }

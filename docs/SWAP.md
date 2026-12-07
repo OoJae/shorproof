@@ -19,25 +19,40 @@ Public: the two nullifiers, both commitments, `asset_in`, `asset_out`, `amount_i
 | 1 | `root` | in the root history |
 | 2–3 | `nullifiers[2]` | unspent; marked spent |
 | 4 | `change_commitment` | appended to the tree |
-| 5 | `out_partial` | the contract computes `cm_out = P2(T_CM, out_partial, asset_out, amount_out)` and appends it |
-| 6–7 | `asset_in`, `asset_out` | both listed; `asset_out` open for deposits; different |
-| 8 | `amount_in` | non-zero; sent to the adapter; drawn from `asset_in`'s outflow limit |
-| 9 | `min_amount_out` | `amount_out ≥ min_amount_out`, measured as the pool's balance change |
-| 10 | `fee` | paid to the relayer in `asset_in`; drawn from the outflow limit |
-| 11 | `route` | `keccak256(route bytes) mod p` of an allowlisted route |
-| 12 | `epoch` | `block.timestamp / 1 day` |
-| 13 | `ticket` | unused; marked used |
-| 14 | `ext_hash` | `keccak256(abi.encode(chainid, pool, relayer, deadline)) mod p` |
+| 5 | `change_hint` | `< p`; emitted in `Swapped` (see "Finding swap outputs") |
+| 6 | `out_partial` | the contract computes `cm_out = P2(T_CM, out_partial, asset_out, amount_out)` and appends it |
+| 7–8 | `asset_in`, `asset_out` | both listed; `asset_out` open for deposits; different |
+| 9 | `amount_in` | non-zero; sent to the adapter; drawn from `asset_in`'s outflow limit |
+| 10 | `min_amount_out` | `amount_out ≥ min_amount_out`, measured as the pool's balance change |
+| 11 | `fee` | paid to the relayer in `asset_in`; drawn from the outflow limit |
+| 12 | `route` | `keccak256(route bytes) mod p` of an allowlisted route |
+| 13 | `epoch` | `block.timestamp / 1 day` |
+| 14 | `ticket` | unused; marked used |
+| 15 | `ext_hash` | `keccak256(abi.encode(chainid, pool, relayer, deadline)) mod p` |
+
+The circuit is 16,046 gates (joinsplit: 14,446), so both prove in the 2^14 size class.
 
 ### Constraints
 - Both inputs are notes of one key: `npk = NPK(sk)`, same `asset_in`, same `policy_hash`. Non-zero inputs are proven members of `root`; every input yields its nullifier from `nk = NK(sk)`; the two nullifiers differ.
 - Conservation: `in_0 + in_1 = change + amount_in + fee`, all `u128`.
 - The change note and the output partial are **owned by the same key with the same policy**. A swap never pays anyone else.
+- `change_hint = change_value + P2(T_SWAP_HINT, nk, nf_0) mod p`.
 - `ticket = P2(T_TICKET, nk, epoch, k)`.
 - If `policy_hash ≠ 0`, the policy below holds.
 
 ### Finding swap outputs without ciphertexts
-The change and output notes use `rho = P2(T_SWAP_RHO, nk, nf_0, i)`. `nk` is secret until a hatch claim, and `nf_0` is unique, so the rhos are unpredictable to everyone else and never repeat. (After a hatch claim publishes `sk`, `nk` is public anyway and already links every spend, so a separate rho key would protect nothing.) A wallet replaying the chain in order already knows its notes and their nullifiers. When a `Swapped` event spends one of its nullifiers, it knows the inputs, so it recomputes the change value, reads `amount_out` from the event and derives both rhos. Restoring from the phrase works the same way. No ciphertext is published, so nothing about a swap is left for a quantum adversary to decrypt later.
+Both outputs use `rho = P2(T_SWAP_RHO, nk, nf_0, i)` (`i` = 0 change, 1 output). `nk` is secret until a hatch claim, and `nf_0` is unique, so the rhos are unpredictable to everyone else and never repeat.
+
+`Swapped(firstLeafIndex, tokenIn, tokenOut, SwapRecord)` carries the nullifiers, both commitments, `change_hint`, the amounts, the fee and the ticket. A wallet replaying the chain in order already knows its notes' nullifiers, so:
+- a swap is its own when either spent nullifier is one of its notes;
+- the change value is `change_hint − P2(T_SWAP_HINT, nk, nf_0)`, and the output value is `amount_out`;
+- each rebuilt note must reproduce its commitment, or it is ignored.
+
+Restoring from the phrase works the same way. No ciphertext is published, so nothing about a swap is left for a quantum adversary to decrypt later.
+
+**Why the hint (security review, 2026-12-07):** without it the change value could only be computed from the inputs. Anyone can create a note under the agent's key and policy (a joinsplit output or a deposit), so a misbehaving agent could swap the owner's note together with one only it knows the value of. The change would then hide behind that value: the owner could neither revoke it (a joinsplit needs the opening) nor claim it in the hatch, and the agent could hold it to ransom. The hint is a one-time pad from `nk` (which the owner derives) and the unique `nf_0`, so the owner recovers the value from public data. To anyone without `nk` it looks random. Test: `owner_recovers_change_with_unknown_agent_input` in `circuits/swap`.
+
+**After a hatch claim**, `sk` and so `nk` are public. Then anyone can recompute every swap output's rho and the change values, which links all of that key's swap outputs, spent or not. A hatch claim reveals those notes anyway; transfer outputs to the key stay private as long as the X-Wing seed is independent of `sk`.
 
 ## Agent sub-accounts (policy notes)
 
@@ -60,7 +75,11 @@ In the swap circuit, a policy note can only be swapped if:
 
 An agent **cannot** unshield, transfer, or swap into anything outside its policy. In the joinsplit circuit, a policy note can be spent only by a prover who also knows the owner's `sk` with `NPK(owner_sk) = owner_npk`. That's how the owner revokes an agent: it moves the notes out. The agent never has the owner's key.
 
-**What a policy does not stop:** within its allowed routes and caps an agent can still trade badly. It can set a low minimum output and get sandwiched, or route fees to a relayer it controls. The loss is bounded by `(max_in + max_fee) × tickets_per_epoch` per day, and the routes are the owner's choice. Keep caps small and routes deep.
+**What a policy does not stop:**
+- **Bad trades.** Within its allowed routes and caps an agent can still trade badly. It can set a low minimum output and get sandwiched, or route fees to a relayer it controls. The loss is bounded by `(max_in + max_fee) × tickets_per_epoch` per UTC day until the owner revokes, and the routes are the owner's choice. Keep caps small and routes deep.
+- **The day boundary.** Epochs are calendar days (UTC), not a rolling 24 hours, so an agent can use one day's tickets just before midnight and the next day's just after: up to `2 × tickets_per_epoch` swaps inside any 24-hour window.
+- **The adapter.** The bound assumes the swap adapter is honest. The adapter is trusted like a verifier and sits behind the same 14-day timelock; a malicious adapter could keep the whole input of any swap whose minimum output is zero.
+
 
 Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their tickets look like an agent's, so the chain can't tell owner and agent swaps apart.
 
@@ -70,6 +89,7 @@ Owner swaps use the same circuit with `policy_hash = 0` and a random `k`. Their 
   - `amount_in + fee` comes out of `asset_in`'s outflow bucket before the proof is verified. A forged proof can move no more than an unshield could.
   - The pool sends exactly `amount_in` to the adapter. The adapter must spend all of it and return `asset_out`. The pool measures its own balance change, checks the minimum, adds `amount_out` to `asset_out`'s accounted balance (which must stay under the cap) and completes the output note.
 - **Routes:** `routeAllowed[keccak256(route)]`. Removing a route applies at once; adding one waits the 2-day loosening delay. Without the allowlist, a forged proof could sell pool funds into an attacker's own thin pool with a zero minimum.
+  - The guardian can also remove routes, with no cooldown (unlike `pause`, which expires). That can stop swaps until the owner re-adds the route or replaces the guardian, but it never blocks withdrawals or an owner revoking an agent. It is restrict-only, like every guardian power.
 - **Adapter:** stored in the `VerifierRegistry` under `SWAP_ADAPTER`, so replacing it has the same 14-day timelock as a verifier. The v4 adapter accepts only hookless pools on its PoolManager and exact-input single-hop swaps, and reverts unless the whole input is used.
 - **Hatch v2:** claims for policy notes need the owner's key, not the agent's, so an agent can't claim its sub-account's notes to its own address.
 

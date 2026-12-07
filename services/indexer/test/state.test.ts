@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MerkleTree } from "@shorproof/sdk";
+import { MerkleTree, type SwapLeafInfo } from "@shorproof/sdk";
 import { PoolState, pageParams, type PoolEvent } from "../src/state";
 
 const POOL = "0x88142abade2578a45ff5dbc20fdd46f530a0af8c";
@@ -16,6 +16,15 @@ const transact = (block: bigint, logIndex: number, first: number, cms: [bigint, 
   firstLeaf: first,
   leaves: cms.map((cm) => ({ cm, ct: "0xbb" as const })),
   nullifiers: nfs,
+});
+
+const SWAP: SwapLeafInfo = { nullifiers: [21n, 22n], changeHint: 23n, assetIn: 1n, assetOut: 2n, amountIn: 40n, amountOut: 39n, fee: 1n, ticket: 24n };
+const swapped = (block: bigint, logIndex: number, first: number, cms: [bigint, bigint]): PoolEvent => ({
+  block,
+  logIndex,
+  firstLeaf: first,
+  leaves: cms.map((cm) => ({ cm, ct: "0x" as const, swap: SWAP })),
+  nullifiers: [...SWAP.nullifiers],
 });
 
 const rootOf = (cms: bigint[]) => {
@@ -62,6 +71,29 @@ describe("PoolState", () => {
     // and can continue from there
     s.apply([transact(101n, 0, 1, [2n, 3n], [9n, 10n])], 101n);
     expect(s.root).toBe(rootOf([1n, 2n, 3n]));
+  });
+
+  it("applies swaps: two leaves with swap data, two nullifiers", () => {
+    const s = new PoolState(99n);
+    s.apply([swapped(101n, 0, 1, [12n, 13n]), shield(100n, 0, 0, 11n)], 101n);
+    expect(s.leaves.map((l) => l.cm)).toEqual([11n, 12n, 13n]);
+    expect(s.leaves[1]!.swap).toEqual(SWAP);
+    expect(s.leaves[0]!.swap).toBeUndefined();
+    expect(s.nullifiers).toEqual([21n, 22n]);
+    expect(s.root).toBe(rootOf([11n, 12n, 13n]));
+  });
+
+  it("round-trips swap data through a snapshot, and still loads v1 snapshots", () => {
+    const s = new PoolState(99n);
+    s.apply([shield(100n, 0, 0, 11n), swapped(100n, 1, 1, [12n, 13n])], 100n);
+    s.publish();
+    const snap = JSON.parse(JSON.stringify(s.toSnapshot(46630, POOL)));
+    expect(snap.version).toBe(2);
+    const r = PoolState.fromSnapshot(snap, 46630, POOL);
+    expect(r.leaves.map((l) => l.swap)).toEqual([undefined, SWAP, SWAP]);
+    const v1 = { ...snap, version: 1, leaves: [{ cm: "0xb", ct: "0xaa" }], nullifiers: [] };
+    expect(PoolState.fromSnapshot(v1, 46630, POOL).leaves).toEqual([{ cm: 11n, ct: "0xaa" }]);
+    expect(() => PoolState.fromSnapshot({ ...snap, version: 3 }, 46630, POOL)).toThrow(/different pool/);
   });
 
   it("round-trips a snapshot of the published state only", () => {

@@ -8,6 +8,8 @@
 //! Public inputs, checked by the Pool:
 //!   root, nullifiers        — known root; unspent, then spent
 //!   change_commitment       — appended
+//!   change_hint             — change_value + P2(T_SWAP_HINT, nk, nf_0): lets the key holder (an
+//!                             owner revoking its agent) open the change without knowing the inputs
 //!   out_partial             — completed on-chain: cm = P2(T_CM, out_partial, asset_out, amount_out)
 //!   asset_in, asset_out     — listed; different
 //!   amount_in, fee          — moved out (outflow-limited); fee to the relayer
@@ -19,7 +21,7 @@
 use shorproof_lib::{
     keys,
     merkle,
-    note::{Note, nullifier, partial_commitment, swap_rho},
+    note::{Note, nullifier, partial_commitment, swap_hint_mask, swap_rho},
     policy::{epoch_ticket, Policy, policy_hash},
 };
 
@@ -29,6 +31,7 @@ fn main(
     root: pub Field,
     nullifiers: pub [Field; 2],
     change_commitment: pub Field,
+    change_hint: pub Field,
     out_partial: pub Field,
     asset_in: pub Field,
     asset_out: pub Field,
@@ -80,6 +83,7 @@ fn main(
         policy_hash: note_policy,
     };
     assert(change.commitment() == change_commitment, "change commitment");
+    assert(change_value as Field + swap_hint_mask(nk, nullifiers[0]) == change_hint, "change hint");
     assert(partial_commitment(npk, swap_rho(nk, nullifiers[0], 1), note_policy) == out_partial, "out partial");
 
     // Conservation. Five u128 terms at most: no field wrap-around.
@@ -106,6 +110,7 @@ struct Fx {
     root: Field,
     nullifiers: [Field; 2],
     change_commitment: Field,
+    change_hint: Field,
     out_partial: Field,
     asset_in: Field,
     asset_out: Field,
@@ -160,6 +165,7 @@ fn fixture(owner_sk: Field, agent: bool) -> Fx {
         root,
         nullifiers: [nf0, nf1],
         change_commitment: change.commitment(),
+        change_hint: 59 + swap_hint_mask(nk, nf0),
         out_partial: partial_commitment(npk, swap_rho(nk, nf0, 1), note_policy),
         asset_in: TSLA,
         asset_out: AMD,
@@ -187,6 +193,7 @@ fn run(f: Fx) {
         f.root,
         f.nullifiers,
         f.change_commitment,
+        f.change_hint,
         f.out_partial,
         f.asset_in,
         f.asset_out,
@@ -211,6 +218,16 @@ fn run(f: Fx) {
     );
 }
 
+/// Sets the change value and everything that commits to it.
+fn with_change(mut f: Fx, value: u128) -> Fx {
+    let npk = keys::note_public_key(f.sk);
+    let nk = keys::nullifier_key(f.sk);
+    f.change_value = value;
+    f.change_commitment = Note { npk, asset: f.asset_in, value, rho: swap_rho(nk, f.nullifiers[0], 0), policy_hash: f.note_policy }.commitment();
+    f.change_hint = value as Field + swap_hint_mask(nk, f.nullifiers[0]);
+    f
+}
+
 #[test]
 fn owner_swap() {
     run(fixture(0x1234, false));
@@ -227,6 +244,7 @@ fn print_agent_fixture() {
     println(f.root);
     println(f.nullifiers);
     println(f.change_commitment);
+    println(f.change_hint);
     println(f.out_partial);
     println(f.ticket);
     println(f.note_policy);
@@ -303,24 +321,65 @@ fn rejects_agent_asset_outside_policy() {
 
 #[test(should_fail_with = "policy max_in")]
 fn rejects_agent_over_max_in() {
-    let mut f = fixture(0x1234, true);
-    let npk = keys::note_public_key(f.sk);
-    let nk = keys::nullifier_key(f.sk);
+    let mut f = with_change(fixture(0x1234, true), 48);
     f.amount_in = 51;
-    f.change_value = 48;
-    f.change_commitment = Note { npk, asset: TSLA, value: 48, rho: swap_rho(nk, f.nullifiers[0], 0), policy_hash: f.note_policy }.commitment();
     run(f);
 }
 
 #[test(should_fail_with = "policy max_fee")]
 fn rejects_agent_over_max_fee() {
+    let mut f = with_change(fixture(0x1234, true), 57);
+    f.fee = 3;
+    run(f);
+}
+
+#[test(should_fail_with = "change hint")]
+fn rejects_wrong_change_hint() {
     let mut f = fixture(0x1234, true);
+    f.change_hint = f.change_hint + 1;
+    run(f);
+}
+
+#[test(should_fail_with = "change hint")]
+fn rejects_unmasked_change_hint() {
+    let mut f = fixture(0x1234, true);
+    f.change_hint = 59; // the hint must be padded with the nk-derived mask
+    run(f);
+}
+
+/// The attack the hint stops: the agent adds a note the owner never saw (value 0x5eed5eed5eed,
+/// its own rho) next to the owner-funded one. The owner, knowing only nk_A and the public
+/// inputs, still recovers the change value and so can open, revoke or claim the change note.
+#[test]
+fn owner_recovers_change_with_unknown_agent_input() {
+    let owner_sk = 0x1234;
+    let mut f = fixture(owner_sk, true);
     let npk = keys::note_public_key(f.sk);
     let nk = keys::nullifier_key(f.sk);
-    f.fee = 3;
-    f.change_value = 57;
-    f.change_commitment = Note { npk, asset: TSLA, value: 57, rho: swap_rho(nk, f.nullifiers[0], 0), policy_hash: f.note_policy }.commitment();
+    let hidden: u128 = 0x5eed5eed5eed;
+    let x = Note { npk, asset: TSLA, value: hidden, rho: 0xc0ffee, policy_hash: f.note_policy };
+    let y = Note { npk, asset: TSLA, value: 100, rho: 0xaa, policy_hash: f.note_policy };
+    let mut path1: [Field; DEPTH] = merkle::zero_hashes();
+    path1[0] = y.commitment(); // tree: [y, x]
+    let mut path0: [Field; DEPTH] = merkle::zero_hashes();
+    path0[0] = x.commitment();
+    f.root = merkle::compute_root(y.commitment(), 0, path0);
+    f.in_values = [100, hidden];
+    f.in_rhos = [0xaa, 0xc0ffee];
+    f.in_positions = [0, 1];
+    f.in_paths = [path0, path1];
+    f.nullifiers = [nullifier(nk, y.commitment(), 0), nullifier(nk, x.commitment(), 1)];
+    f.ticket = epoch_ticket(nk, f.epoch, f.ticket_k);
+    f.out_partial = partial_commitment(npk, swap_rho(nk, f.nullifiers[0], 1), f.note_policy);
+    let change = hidden + 100 - 40 - 1;
+    f = with_change(f, change);
     run(f);
+
+    // The owner's side: public inputs + nk only.
+    let recovered = f.change_hint - swap_hint_mask(nk, f.nullifiers[0]);
+    assert(recovered == change as Field);
+    let opened = Note { npk, asset: TSLA, value: recovered as u128, rho: swap_rho(nk, f.nullifiers[0], 0), policy_hash: f.note_policy };
+    assert(opened.commitment() == f.change_commitment);
 }
 
 #[test(should_fail_with = "policy route")]

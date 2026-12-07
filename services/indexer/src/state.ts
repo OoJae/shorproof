@@ -3,14 +3,17 @@
  * spent nullifier. Pure state, no I/O. Data becomes visible to clients only after `publish`,
  * which the syncer calls once the local root matches the chain.
  */
-import { MerkleTree, type Hex } from "@shorproof/sdk";
+import { MerkleTree, swapFromWire, swapToWire, type Hex, type SwapLeafInfo, type SwapLeafWire } from "@shorproof/sdk";
 
 export interface Leaf {
   cm: bigint;
+  /** "0x" for swap leaves. */
   ct: Hex;
+  /** Present on both leaves of a Swapped event (Pool v2). */
+  swap?: SwapLeafInfo;
 }
 
-/** One Shielded or Transacted log, decoded. */
+/** One Shielded, Transacted or Swapped log, decoded. */
 export interface PoolEvent {
   block: bigint;
   logIndex: number;
@@ -26,12 +29,13 @@ export interface Published {
   syncedBlock: bigint;
 }
 
+/** Version 2 adds `swap` on swap leaves; version 1 (Pool v1, no swaps) still loads. */
 export interface Snapshot {
-  version: 1;
+  version: 1 | 2;
   chainId: number;
   pool: string;
   syncedBlock: string;
-  leaves: { cm: string; ct: string }[];
+  leaves: { cm: string; ct: string; swap?: SwapLeafWire }[];
   nullifiers: string[];
 }
 
@@ -104,24 +108,26 @@ export class PoolState {
   toSnapshot(chainId: number, pool: string): Snapshot {
     const { leafCount, nullifierCount, syncedBlock } = this.pub;
     return {
-      version: 1,
+      version: 2,
       chainId,
       pool: pool.toLowerCase(),
       syncedBlock: syncedBlock.toString(),
-      leaves: this.leaves.slice(0, leafCount).map((l) => ({ cm: `0x${l.cm.toString(16)}`, ct: l.ct })),
+      leaves: this.leaves
+        .slice(0, leafCount)
+        .map((l) => (l.swap ? { cm: `0x${l.cm.toString(16)}`, ct: l.ct, swap: swapToWire(l.swap) } : { cm: `0x${l.cm.toString(16)}`, ct: l.ct })),
       nullifiers: this.nullifiers.slice(0, nullifierCount).map((n) => `0x${n.toString(16)}`),
     };
   }
 
   /** Restore a snapshot. The caller must re-check `root` on-chain before trusting it. */
   static fromSnapshot(s: Snapshot, chainId: number, pool: string): PoolState {
-    if (s.version !== 1 || s.chainId !== chainId || s.pool !== pool.toLowerCase()) {
+    if ((s.version !== 1 && s.version !== 2) || s.chainId !== chainId || s.pool !== pool.toLowerCase()) {
       throw new Error("snapshot is for a different pool");
     }
     const st = new PoolState(BigInt(s.syncedBlock));
     for (const l of s.leaves) {
       st.tree.insert(BigInt(l.cm));
-      st.leaves.push({ cm: BigInt(l.cm), ct: l.ct as Hex });
+      st.leaves.push(l.swap ? { cm: BigInt(l.cm), ct: l.ct as Hex, swap: swapFromWire(l.swap) } : { cm: BigInt(l.cm), ct: l.ct as Hex });
     }
     st.nullifiers.push(...s.nullifiers.map((n) => BigInt(n)));
     return st;

@@ -6,10 +6,16 @@
  * The indexer is untrusted. It can withhold data (you'd miss a note, or try to spend one
  * that's already spent and see the proof revert), but it can't make you accept a wrong
  * tree: check the local root with `Pool.isKnownRoot` before proving.
+ *
+ * Swap leaves (Pool v2) carry no ciphertext. A wallet recognises its swap because one of the
+ * spent nullifiers is its own, then rebuilds both notes: rho from nk and nullifiers[0], the
+ * change value from the published hint, the output value from amountOut (docs/SWAP.md). Each
+ * rebuilt note must reproduce its on-chain commitment, so bad swap data is ignored, not trusted.
  */
 import { openNote, sealNote } from "./crypto/kem";
 import { bytesToHex, hexToBytes, type Hex } from "./joinsplit";
-import { type Note, noteCommitment, nullifier } from "./notes";
+import { MAX_VALUE, type Note, noteCommitment, nullifier } from "./notes";
+import { recoverChangeValue, swapOutputs } from "./swap";
 import { MerkleTree } from "./tree";
 
 /** Sealed note opening: rho | value | asset | policy_hash, 32 bytes each. */
@@ -61,21 +67,67 @@ export interface ScanKeys {
   kemSecretKey: Uint8Array;
 }
 
+/** A Swapped event's public data, attached to both of its leaves. */
+export interface SwapLeafInfo {
+  nullifiers: readonly [bigint, bigint];
+  changeHint: bigint;
+  assetIn: bigint;
+  assetOut: bigint;
+  amountIn: bigint;
+  amountOut: bigint;
+  fee: bigint;
+  ticket: bigint;
+}
+
+/** One leaf: a ciphertext (shield, transfer) or swap data (swap outputs). */
+export interface LeafInput {
+  cm: bigint;
+  ct?: Uint8Array;
+  swap?: SwapLeafInfo;
+}
+
 /** Incremental scanner: feed it leaves in order; it keeps the tree and the notes that are ours. */
 export class NoteScanner {
   readonly tree = new MerkleTree();
+  /** Every epoch ticket any swap has used (public data): an agent picks an unused k from these. */
+  readonly usedTickets = new Set<bigint>();
   private readonly mine: OwnedNote[] = [];
+  private readonly byNullifier = new Map<bigint, OwnedNote>();
 
   constructor(private readonly keys: ScanKeys) {}
 
   /** Append leaves starting at `from`, which must equal the current tree size. */
-  ingest(from: number, leaves: readonly { cm: bigint; ct: Uint8Array }[]): void {
+  ingest(from: number, leaves: readonly LeafInput[]): void {
     if (from !== this.tree.size) throw new Error(`leaf gap: have ${this.tree.size}, got page from ${from}`);
-    for (const { cm, ct } of leaves) {
+    for (const { cm, ct, swap } of leaves) {
       const position = this.tree.insert(cm);
-      const note = tryOpen(this.keys.kemSecretKey, this.keys.npk, ct, cm);
-      if (note) this.mine.push({ note, position, cm, nullifier: nullifier(this.keys.nk, cm, position) });
+      let note: Note | null = null;
+      if (swap) {
+        this.usedTickets.add(swap.ticket);
+        note = this.openSwapLeaf(swap, cm);
+      } else if (ct && ct.length > 0) {
+        note = tryOpen(this.keys.kemSecretKey, this.keys.npk, ct, cm);
+      }
+      if (note) {
+        const owned = { note, position, cm, nullifier: nullifier(this.keys.nk, cm, position) };
+        this.mine.push(owned);
+        this.byNullifier.set(owned.nullifier, owned);
+      }
     }
+  }
+
+  /** The change or output note of a swap that spent one of our notes, if `cm` is one of them. */
+  private openSwapLeaf(sw: SwapLeafInfo, cm: bigint): Note | null {
+    const input = this.byNullifier.get(sw.nullifiers[0]) ?? this.byNullifier.get(sw.nullifiers[1]);
+    if (!input) return null;
+    const nf0 = sw.nullifiers[0];
+    // From the hint, not from our inputs: the other input may be a note we never saw.
+    const changeValue = recoverChangeValue(this.keys.nk, nf0, sw.changeHint);
+    const amountOut = sw.amountOut >= 0n && sw.amountOut <= MAX_VALUE ? sw.amountOut : 0n;
+    const { change, out } = swapOutputs(this.keys, nf0, input.note.policyHash, sw.assetIn, changeValue ?? 0n, sw.assetOut, amountOut);
+    if (changeValue !== null && noteCommitment(change) === cm) return change;
+    if (amountOut === sw.amountOut && noteCommitment(out) === cm) return out;
+    return null;
   }
 
   owned(): readonly OwnedNote[] {
@@ -111,11 +163,49 @@ export interface IndexerInfo {
   root: Hex;
 }
 
+/** SwapLeafInfo on the wire (indexer JSON). */
+export interface SwapLeafWire {
+  nullifiers: [Hex, Hex];
+  changeHint: Hex;
+  assetIn: Hex;
+  assetOut: Hex;
+  amountIn: string;
+  amountOut: string;
+  fee: string;
+  ticket: Hex;
+}
+
 export interface LeavesPage {
   from: number;
-  leaves: { cm: Hex; ct: Hex }[];
+  /** `ct` is "0x" for swap leaves, which carry `swap` instead. */
+  leaves: { cm: Hex; ct: Hex; swap?: SwapLeafWire }[];
   next: number | null;
 }
+
+export const swapToWire = (s: SwapLeafInfo): SwapLeafWire => {
+  const h = (x: bigint) => `0x${x.toString(16)}` as Hex;
+  return {
+    nullifiers: [h(s.nullifiers[0]), h(s.nullifiers[1])],
+    changeHint: h(s.changeHint),
+    assetIn: h(s.assetIn),
+    assetOut: h(s.assetOut),
+    amountIn: s.amountIn.toString(),
+    amountOut: s.amountOut.toString(),
+    fee: s.fee.toString(),
+    ticket: h(s.ticket),
+  };
+};
+
+export const swapFromWire = (w: SwapLeafWire): SwapLeafInfo => ({
+  nullifiers: [BigInt(w.nullifiers[0]), BigInt(w.nullifiers[1])],
+  changeHint: BigInt(w.changeHint),
+  assetIn: BigInt(w.assetIn),
+  assetOut: BigInt(w.assetOut),
+  amountIn: BigInt(w.amountIn),
+  amountOut: BigInt(w.amountOut),
+  fee: BigInt(w.fee),
+  ticket: BigInt(w.ticket),
+});
 
 export interface NullifiersPage {
   from: number;
@@ -148,7 +238,10 @@ export async function syncFromIndexer(
   for (let from: number | null = scanner.tree.size; from != null && from < info.leafCount; ) {
     const limit = Math.min(INDEXER_LIMITS.leavesPerPage, info.leafCount - from);
     const page: LeavesPage = await getJson<LeavesPage>(`${root}/leaves?from=${from}&limit=${limit}`);
-    scanner.ingest(page.from, page.leaves.map((l) => ({ cm: BigInt(l.cm), ct: hexToBytes(l.ct) })));
+    scanner.ingest(
+      page.from,
+      page.leaves.map((l) => (l.swap ? { cm: BigInt(l.cm), swap: swapFromWire(l.swap) } : { cm: BigInt(l.cm), ct: hexToBytes(l.ct) })),
+    );
     from = page.leaves.length ? page.next : null;
   }
   let seen = nullifiersFrom;

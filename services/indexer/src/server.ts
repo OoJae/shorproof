@@ -1,9 +1,9 @@
 /**
- * Shorproof indexer (testnet). Follows the Pool's Shielded/Transacted logs and serves the
- * same public data to everyone:
+ * Shorproof indexer (testnet). Follows the Pool's Shielded/Transacted/Swapped logs and serves
+ * the same public data to everyone:
  *
  *   GET /info                       counts, root and synced block
- *   GET /leaves?from=0&limit=500    commitments + ciphertexts, in tree order
+ *   GET /leaves?from=0&limit=500    commitments + ciphertexts (or swap data), in tree order
  *   GET /nullifiers?from=0&limit=5000
  *
  * Wallets download everything and decrypt locally (packages/sdk `syncFromIndexer`), so the
@@ -18,12 +18,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, http, type PublicClient } from "viem";
 import { robinhoodTestnet } from "@shorproof/chain";
-import { INDEXER_LIMITS, type IndexerInfo, type LeavesPage, type NullifiersPage } from "@shorproof/sdk";
+import { INDEXER_LIMITS, swapToWire, type IndexerInfo, type LeavesPage, type NullifiersPage } from "@shorproof/sdk";
 import { loadConfig } from "./config";
 import { PoolState, pageParams, type Snapshot } from "./state";
 import { Syncer } from "./sync";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const here = dirname(fileURLToPath(import.meta.url));
 const envFile = join(here, "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -122,7 +122,9 @@ const server = createServer((req, res) => {
     const q = pageParams(url, INDEXER_LIMITS.leavesPerPage);
     if (!q) return send(res, 400, { error: "from and limit must be non-negative integers" });
     const end = Math.min(q.from + q.limit, p.leafCount);
-    const leaves = st.leaves.slice(q.from, end).map((l) => ({ cm: hex32(l.cm), ct: l.ct }));
+    const leaves = st.leaves
+      .slice(q.from, end)
+      .map((l) => (l.swap ? { cm: hex32(l.cm), ct: l.ct, swap: swapToWire(l.swap) } : { cm: hex32(l.cm), ct: l.ct }));
     const body: LeavesPage = { from: q.from, leaves, next: end < p.leafCount ? end : null };
     // A full page below the published count never changes.
     return send(res, 200, body, leaves.length === q.limit ? "public, max-age=300" : "no-store");
