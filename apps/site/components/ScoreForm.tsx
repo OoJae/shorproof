@@ -68,7 +68,8 @@ export function ScoreForm({ size = "lg" }: { size?: "lg" | "sm" }) {
       </p>
       <p id={`${id}-note`} className="text-xs leading-relaxed text-ash">
         We don&apos;t log the addresses you check or save them to disk. A result stays in memory for five minutes
-        so its share image doesn&apos;t re-scan. Like any website, our host may keep standard request logs.
+        so its share image doesn&apos;t re-scan. The site is served through Cloudflare, which, like any web host,
+        may keep standard request logs.
       </p>
     </form>
   );
