@@ -14,7 +14,11 @@ ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL \
     NEXT_PUBLIC_SHOR_ADDRESS=$NEXT_PUBLIC_SHOR_ADDRESS \
     NEXT_TELEMETRY_DISABLED=1
 COPY . .
-RUN pnpm install --frozen-lockfile --filter "@shorproof/site..."
+# The store lives in a BuildKit cache, so a retry after a slow or dropped download resumes
+# instead of starting over. Low concurrency + long timeout survive slow links.
+RUN --mount=type=cache,id=shorproof-pnpm-store,target=/pnpm-store \
+    pnpm install --frozen-lockfile --filter "@shorproof/site..." \
+      --store-dir=/pnpm-store --network-concurrency=4 --fetch-timeout=600000 --fetch-retries=5
 RUN pnpm --filter @shorproof/site build
 
 FROM node:26-alpine AS run
