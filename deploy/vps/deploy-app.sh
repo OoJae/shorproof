@@ -19,6 +19,14 @@ grep -qF "connect-src 'self' $VITE_RPC_URL $VITE_RELAYER_URL;" deploy/vps/nginx-
   echo "nginx-app.conf's connect-src doesn't match $VITE_RPC_URL $VITE_RELAYER_URL"; exit 1;
 }
 
+# The app must prove with the circuits of the pool it targets (src/lib/config.ts also refuses to
+# start on a mismatch). The target is VITE_POOL if set, else CURRENT_TESTNET_POOL.
+CIRCUITS_POOL="$(node -p "require('./apps/web/src/prover/circuits.json').pool")"
+TARGET_POOL="${VITE_POOL:-$(sed -n 's/^export const CURRENT_TESTNET_POOL = POOL_V\([0-9]*\)_TESTNET;$/v\1/p' packages/chain/src/deployments.ts)}"
+[ -n "$TARGET_POOL" ] && [ "$CIRCUITS_POOL" = "$TARGET_POOL" ] || {
+  echo "apps/web's circuits are for pool $CIRCUITS_POOL, but this build targets pool ${TARGET_POOL:-?}"; exit 1;
+}
+
 pnpm --filter @shorproof/web build
 TAR="$(mktemp -t shorproof-app)"
 trap 'rm -f "$TAR"' EXIT

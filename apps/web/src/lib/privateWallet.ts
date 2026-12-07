@@ -9,6 +9,7 @@ import {
   addressOf,
   assetField,
   buildJoinsplit,
+  buildSwap,
   bytesToHex,
   type ChainCursor,
   completeCommitment,
@@ -18,6 +19,7 @@ import {
   type Hex,
   isVault,
   minFeeFor,
+  minOutForSlippage,
   type Note,
   NoteScanner,
   noteCommitment,
@@ -26,19 +28,22 @@ import {
   partialCommitment,
   poolAbi,
   publicInputsArray,
+  quoteExactIn,
   randomField,
   relay,
+  relaySwap,
   type RelayerInfo,
   type RelayTransaction,
   RpcBehindError,
   sealOpening,
   sealVault,
+  swapPublicInputsArray,
   syncFromChain,
   type Vault,
 } from "@shorproof/sdk";
-import { type Address, erc20Abi, getAddress, isAddress, zeroAddress } from "viem";
+import { type Address, decodeEventLog, erc20Abi, getAddress, hexToBytes, isAddress, type TransactionReceipt, zeroAddress } from "viem";
 import { prover } from "../prover/client";
-import { DEPLOYMENT, KEY_SCOPE, publicClient, RELAYER_URL } from "./config";
+import { type AssetMeta, assetByAddress, DEPLOYMENT, KEY_SCOPE, pairFor, publicClient, RELAYER_URL, type SwapPair } from "./config";
 import type { Connected } from "./evm";
 
 // ------------------------------------------------------------------ vault storage
@@ -208,7 +213,7 @@ export class PrivateWallet {
   selectNotes(asset: Address, need: bigint): OwnedNote[] {
     const notes = this.state()
       .balances.find((b) => b.asset.toLowerCase() === asset.toLowerCase())
-      ?.notes.slice()
+      ?.notes.filter((n) => n.note.policyHash === 0n && n.note.value > 0n)
       .sort((a, b) => (a.note.value === b.note.value ? 0 : a.note.value < b.note.value ? -1 : 1));
     if (!notes?.length) throw new Error("no private balance in this asset");
     const single = notes.find((n) => n.note.value >= need);
@@ -233,8 +238,9 @@ export class PrivateWallet {
   async relayerInfo(): Promise<RelayerInfo | null> {
     if (!RELAYER_URL) return null;
     const info = await getRelayerInfo(RELAYER_URL);
-    if (info.chainId !== DEPLOYMENT.chainId || info.pool.toLowerCase() !== DEPLOYMENT.pool.toLowerCase()) {
-      throw new Error("the relayer serves a different pool");
+    const pools = (info.pools ?? [info.pool]).map((p) => p.toLowerCase());
+    if (info.chainId !== DEPLOYMENT.chainId || !pools.includes(DEPLOYMENT.pool.toLowerCase())) {
+      throw new Error("the relayer doesn't serve this pool");
     }
     return info;
   }
@@ -309,7 +315,7 @@ export class PrivateWallet {
     });
 
     onStep("Proving in your browser…");
-    const proof = await prover.prove(built.inputs);
+    const proof = await prover.prove("joinsplit", built.inputs);
     const expected = publicInputsArray(built.public);
     if (proof.publicInputs.length !== expected.length || proof.publicInputs.some((x, i) => x !== expected[i])) {
       throw new Error("the proof's public inputs don't match the transaction");
@@ -333,7 +339,7 @@ export class PrivateWallet {
     let hash: Hex;
     if (req.via.kind === "relayer") {
       onStep("Sending through the relayer…");
-      hash = (await relay(RELAYER_URL!, tx)).txHash;
+      hash = (await relay(RELAYER_URL!, tx, DEPLOYMENT.pool)).txHash;
     } else {
       onStep("Confirm in your wallet. Note: this links your wallet to this spend…");
       const evm = req.via.evm;
@@ -354,12 +360,174 @@ export class PrivateWallet {
       });
     }
     onStep("Waiting for confirmation…");
-    const r = await publicClient.waitForTransactionReceipt({ hash });
-    if (r.status !== "success") throw new Error(`transaction reverted: ${hash}`);
+    const r = await confirmed(hash, req.via.kind === "relayer" ? relayer : null);
+    // A relayer could answer with some other transaction's hash: only accept the one that spent our nullifiers.
+    if (!poolEvents(r).some((ev) => ev.eventName === "Transacted" && sameNullifiers(ev.args.nullifiers, built.public.nullifiers))) {
+      throw new Error(`that transaction isn't this spend: ${hash}`);
+    }
     await this.sync(r.blockNumber);
     return hash;
   }
+
+  // ---------------------------------------------------------------- private swaps (Pool v2+)
+
+  /** Price `amountIn` of `sell` in `buy` through the pool's Uniswap v4 route, with the relayer's fee. */
+  async quote(sell: Address, buy: Address, amountIn: bigint, slippageBps: number): Promise<SwapQuote> {
+    const pair = pairFor(sell, buy);
+    if (!pair || !DEPLOYMENT.swap) throw new Error("this pool has no route for that pair");
+    const info = await this.relayerInfo();
+    if (!info) throw new Error("swaps are submitted by the relayer, and this build has none");
+    const quoted = await quoteExactIn(publicClient, DEPLOYMENT.swap.quoter, pair.route, sell, amountIn);
+    const minOut = minOutForSlippage(quoted, slippageBps);
+    if (minOut <= 0n) throw new Error("the pool has no liquidity for this size");
+    return {
+      pair,
+      sell: assetByAddress(sell)!,
+      buy: assetByAddress(buy)!,
+      amountIn,
+      quoted,
+      minOut,
+      fee: minFeeFor(info, sell),
+      slippageBps,
+      at: Date.now(),
+    };
+  }
+
+  /**
+   * Swap privately: spend up to two notes of `sell`, trade `amountIn` on Uniswap v4 through the
+   * Pool, and receive the output as a new note only you can open. Always via the relayer, so no
+   * wallet of yours appears in the transaction. Fails (and spends nothing) if the output would be
+   * below the quote's minimum.
+   */
+  async swap(q: SwapQuote, onStep: (s: string) => void): Promise<{ hash: Hex; amountOut: bigint }> {
+    const { spend: keys } = this.account;
+    const epoch = swapEpoch();
+    onStep("Syncing the pool…");
+    await this.sync();
+    onStep("Checking the relayer and the price…");
+    const info = await this.relayerInfo();
+    if (!info) throw new Error("swaps are submitted by the relayer, and this build has none");
+    const relayer = getAddress(info.relayer);
+    const fee = minFeeFor(info, q.sell.address);
+    if (fee > q.fee) throw new Error("the relayer's fee went up since your quote; get a new quote");
+    const now = await quoteExactIn(publicClient, DEPLOYMENT.swap!.quoter, q.pair.route, q.sell.address, q.amountIn);
+    if (now < q.minOut) throw new Error("the price moved past your slippage limit since the quote; get a new quote");
+
+    const assetIn = assetField(q.sell.address);
+    const inputs = this.selectNotes(q.sell.address, q.amountIn + fee);
+    const pad: Note = { npk: keys.npk, asset: assetIn, value: 0n, rho: randomField(), policyHash: 0n };
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 10 * 60);
+    const built = buildSwap({
+      keys,
+      tree: this.scanner.tree,
+      assetIn,
+      assetOut: assetField(q.buy.address),
+      inputs: [inputs[0]!, inputs[1] ?? { note: pad, position: 0 }],
+      amountIn: q.amountIn,
+      minAmountOut: q.minOut,
+      fee,
+      route: hexToBytes(q.pair.route),
+      epoch,
+      ticketK: randomField(), // owner notes: any value; the ticket only rate-limits agent notes
+      ext: { chainId: BigInt(DEPLOYMENT.chainId), pool: DEPLOYMENT.pool, relayer, deadline },
+    });
+    const p = built.public;
+    const onchainExt = await publicClient.readContract({ address: DEPLOYMENT.pool, abi: poolAbi, functionName: "swapExtHash", args: [relayer, deadline] });
+    if (onchainExt !== p.extHash) throw new Error("this app's swap encoding disagrees with the Pool; reload the app");
+
+    onStep("Proving in your browser…");
+    const proof = await prover.prove("swap", built.inputs);
+    const expected = swapPublicInputsArray(p);
+    if (proof.publicInputs.length !== expected.length || proof.publicInputs.some((x, i) => x !== expected[i])) {
+      throw new Error("the proof's public inputs don't match the swap");
+    }
+    onStep(`Proved in ${(proof.proveMs / 1000).toFixed(2)} s on ${proof.threads} thread${proof.threads === 1 ? "" : "s"}.`);
+
+    onStep("Sending through the relayer…");
+    const { txHash: hash } = await relaySwap(
+      RELAYER_URL!,
+      {
+        proof: bytesToHex(proof.proof),
+        root: p.root,
+        nullifiers: p.nullifiers,
+        changeCommitment: p.changeCommitment,
+        changeHint: p.changeHint,
+        outPartial: p.outPartial,
+        tokenIn: q.sell.address,
+        tokenOut: q.buy.address,
+        amountIn: q.amountIn,
+        minAmountOut: q.minOut,
+        fee,
+        route: q.pair.route,
+        epoch: p.epoch,
+        ticket: p.ticket,
+        relayer,
+        deadline,
+      },
+      DEPLOYMENT.pool,
+    );
+    onStep("Waiting for confirmation…");
+    const r = await confirmed(hash, relayer);
+    let amountOut: bigint | null = null;
+    for (const ev of poolEvents(r)) {
+      if (ev.eventName === "Swapped" && sameNullifiers(ev.args.swap.nullifiers, p.nullifiers)) amountOut = ev.args.swap.amountOut;
+    }
+    if (amountOut === null) throw new Error(`that transaction isn't this swap: ${hash}`);
+    await this.sync(r.blockNumber);
+    return { hash, amountOut };
+  }
 }
+
+export interface SwapQuote {
+  pair: SwapPair;
+  sell: AssetMeta;
+  buy: AssetMeta;
+  amountIn: bigint;
+  /** Output at the current pool price, before slippage. */
+  quoted: bigint;
+  /** The least the swap accepts; below this the Pool reverts and nothing is spent. */
+  minOut: bigint;
+  /** The relayer's fee, in the sell asset, on top of amountIn. */
+  fee: bigint;
+  slippageBps: number;
+  at: number;
+}
+
+const DAY = 86_400;
+/**
+ * A swap proof is bound to the UTC day (its ticket epoch), and the Pool rejects any other day's.
+ * Near midnight a proof might land on the wrong side, so don't start one then.
+ */
+export function swapEpoch(nowSeconds = Math.floor(Date.now() / 1000)): number {
+  const t = nowSeconds % DAY;
+  if (t > DAY - 180 || t < 60) throw new Error("swaps pause for a few minutes around 00:00 UTC (each proof is bound to the UTC day); try again shortly");
+  return Math.floor(nowSeconds / DAY);
+}
+
+/** Wait for a receipt; if a relayer sent it, check it really came from that relayer. */
+async function confirmed(hash: Hex, relayer: Address | null): Promise<TransactionReceipt> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("the relayer returned a malformed transaction hash");
+  const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  if (r.status !== "success") throw new Error(`transaction reverted: ${hash}`);
+  if (relayer && r.from.toLowerCase() !== relayer.toLowerCase()) throw new Error("the transaction was not sent by the relayer");
+  return r;
+}
+
+function poolEvents(r: TransactionReceipt) {
+  const pool = DEPLOYMENT.pool.toLowerCase();
+  const out = [];
+  for (const l of r.logs) {
+    if (l.address.toLowerCase() !== pool) continue;
+    try {
+      out.push(decodeEventLog({ abi: poolAbi, data: l.data, topics: l.topics }));
+    } catch {
+      /* not a Pool event we know */
+    }
+  }
+  return out;
+}
+
+const sameNullifiers = (a: readonly bigint[], b: readonly bigint[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export type SubmitVia = { kind: "relayer" } | { kind: "wallet"; evm: Connected };
 

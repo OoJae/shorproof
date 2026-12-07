@@ -22,22 +22,31 @@ Environment (build time, all public): `VITE_RPC_URL` (default: the testnet RPC) 
   - Inputs: one note or the two largest notes of the asset. If those two can't cover the amount, the app offers a merge first.
   - Outputs: every output, including zero-value ones, is sealed with X-Wing, so a recipient count isn't visible.
   - Deadline: 30 minutes.
+- **Swap (Pool v2+; the tab appears only when the pool has routes):** the swap circuit spends one or two notes of the sell asset, the Pool trades `amountIn` on Uniswap v4, and the output becomes a note only you can open (no ciphertext: its opening comes from your keys and the swap's first nullifier, see [SWAP.md](SWAP.md)).
+  - Quote: `quoteExactIn` on the pool's quoter as you type, then `minOutForSlippage` (0.5%, 1% or 3%). Right before proving, the app quotes again and stops if the price is already below your minimum or the relayer's fee went up. A quote older than 30 s is refreshed.
+  - Always through the relayer, with a 10-minute deadline. The proof is bound to the UTC day, so swaps pause from 3 minutes before to 1 minute after 00:00 UTC.
+  - Before proving, the app checks its `extHash` against the Pool's own `swapExtHash`, so an encoding mismatch fails before anything is sent.
+  - Public: the pair, `amountIn`, the output and the price (it's a Uniswap trade). Not public: which account traded.
 - **Submission:**
   - Default: the relayer, so your wallet never appears in the spend. Its fee and address are bound into the proof.
   - Alternative: the connected wallet, which pays gas and links itself to the spend. The app says so next to the option.
-- **Checks:** before submitting, the app checks the proof's public inputs against what it meant to prove. After a spend it re-syncs and refuses a root that differs from the chain's `currentRoot`.
+- **Checks:**
+  - Before submitting, the app checks the proof's public inputs against what it meant to prove.
+  - After a relayed spend or swap, it only accepts a receipt sent by the relayer's address that carries a `Transacted` or `Swapped` event with this spend's nullifiers, so a relayer can't answer with some other transaction.
+  - It then re-syncs and refuses a root that differs from the chain's `currentRoot`.
 
 ## In-browser proving
 - **Witness:** `@noir-lang/noir_js` 1.0.0 (matching nargo 1.0.0) computes it from the private inputs.
 - **Proof:** `@aztec/bb.js` 5.3.0 produces a ZK UltraHonk proof with `verifierTarget: "evm"`, inside a module web worker (`src/prover/worker.ts`).
 - **Threads:** COOP/COEP make the page cross-origin isolated, so bb.js gets SharedArrayBuffer and uses up to 16 threads.
-- **Measured:** setup about 0.2 s; a joinsplit proof 0.27–0.38 s on 10 threads.
+- **Measured:** setup about 0.2 s; a joinsplit proof 0.27–0.38 s and a swap proof 0.38–0.72 s on 10 threads.
+- **Circuits:** loaded on first use (the joinsplit at startup, the swap the first time you swap); they share one CRS and one bb.js instance.
 
 Every byte the prover loads comes from our own origin:
 
 | File | Source | Check |
 |---|---|---|
-| `circuits/joinsplit.json` | `scripts/sync-circuit.mjs` from `circuits/target` | bytecode sha256 pinned in `src/prover/circuits.json`, next to the deployed verifier's hash |
+| `circuits/joinsplit.json`, `circuits/swap.json` | `scripts/sync-circuit.mjs <pool version>` from `circuits/target` | bytecode sha256 pinned in `src/prover/circuits.json`, next to the deployed verifier's hash, with the pool version they belong to. The app refuses to start if that version isn't the pool it targets, and `deploy-app.sh` refuses to build it |
 | `crs/bn254_g1_32768.dat`, `crs/bn254_g2.dat` | `scripts/fetch-crs.mjs`: the first 32,768 uncompressed G1 points (2 MB) and G2 | sha256 pinned in `src/prover/crs.json`; cross-checked against the native `~/.bb-crs` |
 | `bb/barretenberg-threads.wasm.gz`, `bb/barretenberg.wasm.gz` | `scripts/sync-bb-wasm.mjs`, decoded from the lockfile-pinned bb.js | the threaded build must equal the `.wasm.gz` that bb.js ships separately |
 
@@ -71,7 +80,28 @@ The static build is served at https://app.shorproof.dev from the same VPS as the
   - [nginx-relay.conf](../deploy/vps/nginx-relay.conf) sits in front of it: no access log, 64 KB bodies, and per-visitor limits of 6 relays and 60 info calls per minute (CORS preflights aren't counted). Its 429s carry CORS headers, so the app can show them.
   - First run `--init-key`: it generates the relayer key on the server (`/etc/shorproof/relayer.env`, root-only) and prints just the address to fund with testnet ETH. The key never leaves the VPS.
 
+## Trying swaps on a fork
+Until the v2 switch, swaps run against an anvil fork of testnet (no real keys involved):
+
+```bash
+anvil --fork-url https://rpc.testnet.chain.robinhood.com --code-size-limit 98304 --port 8545
+cd services/relayer && env RELAYER_PRIVATE_KEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d \
+  ROBINHOOD_TESTNET_RPC_URL=http://127.0.0.1:8545 SHORPROOF_POOL_TESTNET=0xa6b1874d36aA7C0EED8D70191f3686839336aCEA npx tsx src/server.ts
+cd apps/web && VITE_POOL=v2 VITE_RPC_URL=http://127.0.0.1:8545 VITE_RELAYER_URL=http://127.0.0.1:8787 pnpm dev
+# create an account, copy its address from Receive, then (opens the routes, shields 0.2 test AMD to it):
+npx tsx apps/web/scripts/fork-setup.ts <tshor1… address> 0.2 AMD
+```
+
+The relayer key is anvil's public test account #1. `fork-setup.ts` opens Pool v2's routes in the fork's storage and shields from the testnet deployer address, impersonated on the fork. It refuses to run against anything but anvil.
+
+Tested this way on 2026-12-07, with the dev server and with the production build under its CSP (zero violations):
+- AMD → AMZN and AMZN → AMD;
+- a swap spending two notes;
+- the merge offered when three notes were needed;
+- a relayed v2 withdrawal;
+- a fresh restore from the phrase finding every swap output and change note.
+
 ## Known gaps
-- Pool v1, test tokens only. No swaps yet.
+- The live app is on Pool v1, test tokens only. Swaps ship with the switch to v2 ([SWAP.md](SWAP.md#testnet-rollout), step 6).
 - The anonymity set is tiny. Timing and amounts can still link a deposit to a withdrawal, and the app says so.
 - The browser extension wallet is only used for public steps (shield, or self-submitting a spend). The private keys never touch it.

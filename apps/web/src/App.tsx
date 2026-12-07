@@ -56,13 +56,13 @@ export function App() {
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="border-b border-rule">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-3.5 sm:gap-4 sm:px-6">
           <a href="https://shorproof.dev" className="flex items-center gap-2.5 text-bone" aria-label="Shorproof home">
             <Seal />
             <span className="serif text-xl">Shorproof</span>
             <span className="hidden rounded border border-copper/50 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-copper uppercase min-[380px]:inline">Testnet</span>
           </a>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {evm ? (
               <span className="rounded-md border border-rule px-3 py-2 font-mono text-xs text-ash" title={evm.address}>
                 {shortHex(evm.address, 4)}

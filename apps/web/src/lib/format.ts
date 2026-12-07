@@ -33,6 +33,9 @@ const POOL_ERRORS: [RegExp, string][] = [
   [/\bUnknownRoot\b/, "The pool moved on while this was being proved. Refresh and try again."],
   [/\bNullifierAlreadySpent\b/, "One of these notes was already spent. Refresh your balance."],
   [/\bExpired\b/, "This spend passed its deadline before it landed. Try again."],
+  [/\bInsufficientOutput\b/, "The price moved and the swap would have paid out less than your minimum, so it was refused. Nothing was spent; get a new quote."],
+  [/\bRouteNotAllowed\b/, "This pair isn't open for private swaps yet."],
+  [/\bWrongEpoch\b/, "The UTC day changed while the swap was in flight. Nothing was spent; try again."],
 ];
 
 export const errorText = (e: unknown): string => {

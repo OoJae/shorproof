@@ -48,7 +48,7 @@ export async function selftest() {
   });
   const t0 = performance.now();
   const warm = await prover.warm();
-  const p = await prover.prove(built.inputs);
+  const p = await prover.prove("joinsplit", built.inputs);
   const expected = publicInputsArray(built.public);
   return {
     crossOriginIsolated,

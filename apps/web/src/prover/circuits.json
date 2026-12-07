@@ -1,7 +1,13 @@
 {
+  "pool": "v2",
   "joinsplit": {
-    "bytecodeSha256": "88c30d79a71c9a9c526a5373ad107dcfafeadc2384be4eaa9914cf910ce15039",
+    "bytecodeSha256": "6d6cff638d99dd71c5824ac6804456f74b13d47e61bc6dfc4ed9854967489536",
     "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
-    "verifierSha256": "e08c912f63ede5a2a58035120db88d2c4002ba0d2e7cee7ccf381f72c25f33c8"
+    "verifierSha256": "da4ecd7b592e2e057f1c853ff09ab03a3eecd43d61cfa5e8dd2eceacb98c2100"
+  },
+  "swap": {
+    "bytecodeSha256": "f26e0e3ea42349ac933e47c2136d36a8e95e6e63e1b157b248eaaed29d5537a2",
+    "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
+    "verifierSha256": "9cc63b335e3e1a41d71e55fac97a70fe5d3f44cce21f38ba5ca1479538e0195c"
   }
 }

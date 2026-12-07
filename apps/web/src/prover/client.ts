@@ -1,5 +1,5 @@
 import type { NoirInputs } from "@shorproof/sdk";
-import type { ProverRequest, ProverResponse } from "./protocol";
+import type { CircuitName, ProverRequest, ProverResponse } from "./protocol";
 
 export interface ProofResult {
   proof: Uint8Array;
@@ -61,8 +61,8 @@ class Prover {
     return this.warmed;
   }
 
-  async prove(inputs: NoirInputs): Promise<ProofResult> {
-    const r = await this.call({ kind: "prove", inputs });
+  async prove(circuit: CircuitName, inputs: NoirInputs): Promise<ProofResult> {
+    const r = await this.call({ kind: "prove", circuit, inputs });
     if (r.kind === "error") throw new Error(`proving failed: ${r.error}`);
     if (r.kind !== "proof") throw new Error("unexpected prover reply");
     return {

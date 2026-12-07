@@ -1,6 +1,11 @@
 import type { NoirInputs } from "@shorproof/sdk";
 
-export type ProverRequest = { id: number; kind: "warm" } | { id: number; kind: "prove"; inputs: NoirInputs };
+/** The circuits the app can prove, each pinned in circuits.json and served from public/circuits/. */
+export type CircuitName = "joinsplit" | "swap";
+
+export type ProverRequest =
+  | { id: number; kind: "warm" }
+  | { id: number; kind: "prove"; circuit: CircuitName; inputs: NoirInputs };
 
 export type ProverResponse =
   | { id: number; kind: "warm"; threads: number; ms: number }

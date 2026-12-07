@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { minFeeFor, type RelayerInfo, shortAddress } from "@shorproof/sdk";
+import { decodeRoute, minFeeFor, type RelayerInfo, shortAddress } from "@shorproof/sdk";
 import { type Address, erc20Abi, isAddress } from "viem";
-import { DEPLOYMENT, EXPLORER, publicClient } from "../lib/config";
+import { type AssetMeta, DEPLOYMENT, EXPLORER, publicClient, SWAP_PAIRS } from "../lib/config";
 import type { Connected } from "../lib/evm";
 import { errorText, fmt, parseAmount, shortHex } from "../lib/format";
-import { NeedsMergeError, type PrivateWallet, type SubmitVia, type SyncState } from "../lib/privateWallet";
+import { NeedsMergeError, type PrivateWallet, type SubmitVia, type SwapQuote, type SyncState } from "../lib/privateWallet";
 import { prover } from "../prover/client";
 import { Button, Card, Field, Notice } from "./ui";
 
-type Tab = "shield" | "send" | "withdraw" | "receive";
+type Tab = "shield" | "swap" | "send" | "withdraw" | "receive";
+const TABS: Tab[] = SWAP_PAIRS.length ? ["shield", "swap", "send", "withdraw", "receive"] : ["shield", "send", "withdraw", "receive"];
 interface Activity {
   label: string;
   hash: string;
@@ -111,6 +112,12 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
               </a>
               .
             </li>
+            {SWAP_PAIRS.length > 0 && (
+              <li>
+                Swaps trade on a public Uniswap pool, so the trade itself (pair, size, price) is visible. Which account made it
+                isn't: the relayer submits it and the output becomes a new private note.
+              </li>
+            )}
             <li>The pool is small. Timing and amounts can still link a deposit to a withdrawal.</li>
           </ul>
         </Card>
@@ -134,19 +141,20 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
 
       <Card className="order-2 space-y-5 lg:order-none lg:col-start-2 lg:row-span-2 lg:row-start-1">
         <div role="tablist" className="flex gap-1 rounded-lg border border-rule bg-onyx p-1">
-          {(["shield", "send", "withdraw", "receive"] as const).map((t) => (
+          {TABS.map((t) => (
             <button
               key={t}
               role="tab"
               aria-selected={tab === t}
               onClick={() => setTab(t)}
-              className={`flex-1 rounded-md px-3 py-2 text-sm capitalize transition-colors ${tab === t ? "bg-graphite text-bone" : "text-ash hover:text-bone"}`}
+              className={`min-w-0 flex-1 rounded-md px-1 py-2 text-[13px] capitalize transition-colors sm:px-3 sm:text-sm ${tab === t ? "bg-graphite text-bone" : "text-ash hover:text-bone"}`}
             >
               {t}
             </button>
           ))}
         </div>
         {tab === "shield" && <ShieldPanel wallet={wallet} evm={evm} onConnect={onConnect} onDone={done} />}
+        {tab === "swap" && <SwapPanel wallet={wallet} relayer={relayer} state={state} onDone={done} />}
         {tab === "send" && <SpendPanel kind="send" wallet={wallet} evm={evm} relayer={relayer} state={state} onConnect={onConnect} onDone={done} />}
         {tab === "withdraw" && <SpendPanel kind="withdraw" wallet={wallet} evm={evm} relayer={relayer} state={state} onConnect={onConnect} onDone={done} />}
         {tab === "receive" && <ReceivePanel wallet={wallet} />}
@@ -155,12 +163,22 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
   );
 }
 
-function AssetSelect({ value, onChange }: { value: Address; onChange: (a: Address) => void }) {
+function AssetSelect({
+  value,
+  onChange,
+  options = DEPLOYMENT.assets,
+  compact,
+}: {
+  value: Address;
+  onChange: (a: Address) => void;
+  options?: AssetMeta[];
+  compact?: boolean;
+}) {
   return (
     <select className="field" value={value} onChange={(e) => onChange(e.target.value as Address)}>
-      {DEPLOYMENT.assets.map((a) => (
+      {options.map((a) => (
         <option key={a.address} value={a.address}>
-          {a.symbol} · {a.name}
+          {compact ? a.symbol : `${a.symbol} · ${a.name}`}
         </option>
       ))}
     </select>
@@ -261,6 +279,213 @@ function ShieldPanel({
       {err && <Notice tone="error">{err}</Notice>}
       <p className="text-xs text-ash">
         Need test tokens? Use the Robinhood Chain testnet faucet. Each asset has a pool cap of 1,000 shares while we're on testnet.
+      </p>
+    </div>
+  );
+}
+
+const SLIPPAGES = [50, 100, 300] as const;
+/** A quote older than this is refreshed before it's used. */
+const QUOTE_TTL_MS = 30_000;
+
+/** Every asset on at least one route, and for each, what it can be swapped into. */
+const SELLABLE: AssetMeta[] = DEPLOYMENT.assets.filter((x) => SWAP_PAIRS.some((p) => p.a.address === x.address || p.b.address === x.address));
+const counterparts = (sell: Address): AssetMeta[] =>
+  SWAP_PAIRS.flatMap((p) => (p.a.address === sell ? [p.b] : p.b.address === sell ? [p.a] : []));
+
+function SwapPanel({
+  wallet,
+  relayer,
+  state,
+  onDone,
+}: {
+  wallet: PrivateWallet;
+  relayer: RelayerInfo | null | "error";
+  state: SyncState;
+  onDone: (label: string, hash: string) => void;
+}) {
+  const firstHeld = SELLABLE.find((a) => state.balances.some((b) => b.asset === a.address && b.total > 0n)) ?? SELLABLE[0]!;
+  const [sell, setSell] = useState<Address>(firstHeld.address);
+  const [buy, setBuy] = useState<Address>(counterparts(firstHeld.address)[0]!.address);
+  const [amountText, setAmountText] = useState("");
+  const [slippage, setSlippage] = useState<number>(SLIPPAGES[0]);
+  const [quote, setQuote] = useState<SwapQuote | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteErr, setQuoteErr] = useState<string | null>(null);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [needsMerge, setNeedsMerge] = useState(false);
+  const sellMeta = SELLABLE.find((a) => a.address === sell)!;
+  const buyMeta = counterparts(sell).find((a) => a.address === buy) ?? counterparts(sell)[0]!;
+  const amount = parseAmount(amountText, sellMeta.decimals);
+  const balance = state.balances.find((b) => b.asset === sell)?.total ?? 0n;
+  const haveRelayer = relayer !== null && relayer !== "error";
+  const fee = haveRelayer ? minFeeFor(relayer, sell) : 0n;
+  const tooMuch = amount !== null && amount + fee > balance;
+
+  // Keep the buy side valid when the sell side changes.
+  useEffect(() => {
+    if (!counterparts(sell).some((a) => a.address === buy)) setBuy(counterparts(sell)[0]!.address);
+  }, [sell, buy]);
+
+  // Quote as the user types (debounced). Quotes are read-only calls to the pool's quoter.
+  useEffect(() => {
+    setQuote(null);
+    setQuoteErr(null);
+    if (!amount || !haveRelayer || busy) return;
+    let live = true;
+    const t = setTimeout(() => {
+      setQuoting(true);
+      wallet.quote(sell, buyMeta.address, amount, slippage).then(
+        (q) => {
+          if (!live) return;
+          setQuote(q);
+          setQuoting(false);
+        },
+        (e) => {
+          if (!live) return;
+          setQuoteErr(errorText(e));
+          setQuoting(false);
+        },
+      );
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(t);
+      setQuoting(false);
+    };
+    // amountText stands in for amount (a fresh bigint each render); busy: no re-quoting mid-swap.
+  }, [wallet, sell, buyMeta.address, amountText, slippage, haveRelayer, busy]);
+
+  async function go() {
+    if (!quote) return;
+    setBusy(true);
+    setErr(null);
+    setSteps([]);
+    setNeedsMerge(false);
+    try {
+      const q = Date.now() - quote.at > QUOTE_TTL_MS ? await wallet.quote(quote.sell.address, quote.buy.address, quote.amountIn, quote.slippageBps) : quote;
+      const { hash, amountOut } = await wallet.swap(q, (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, `Swapped. Received ${fmt(amountOut, q.buy.decimals)} ${q.buy.symbol} as a private note.`]);
+      setAmountText("");
+      onDone(`Swapped ${fmt(q.amountIn, q.sell.decimals)} ${q.sell.symbol} → ${fmt(amountOut, q.buy.decimals)} ${q.buy.symbol}`, hash);
+    } catch (e) {
+      if (e instanceof NeedsMergeError) setNeedsMerge(true);
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function merge() {
+    setBusy(true);
+    setErr(null);
+    setSteps([]);
+    try {
+      const h = await wallet.merge(sell, { kind: "relayer" }, (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, "Merged two notes into one."]);
+      setNeedsMerge(false);
+      onDone(`Merged ${sellMeta.symbol} notes`, h);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const maxIn = balance > fee ? balance - fee : 0n;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-ash">
+        Trade one private balance for another. The swap runs on Uniswap v4 through the pool, submitted by the relayer, and what you
+        receive becomes a new note only you can open.
+      </p>
+      <Field
+        label="You pay"
+        hint={
+          <button className="hover:text-bone" disabled={maxIn === 0n} onClick={() => setAmountText(fmt(maxIn, sellMeta.decimals, 18).replace(/,/g, ""))}>
+            Private balance: {fmt(balance, sellMeta.decimals)} {sellMeta.symbol}
+            {maxIn > 0n ? " (use max)" : ""}
+          </button>
+        }
+      >
+        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2">
+          <AssetSelect value={sell} onChange={setSell} options={SELLABLE} compact />
+          <input className="field tabular" inputMode="decimal" placeholder="0.0" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
+        </div>
+      </Field>
+      <div className="flex justify-center">
+        <button
+          className="rounded-full border border-rule px-3 py-1 text-xs text-ash hover:border-ash hover:text-bone"
+          aria-label="Swap direction"
+          onClick={() => {
+            setSell(buyMeta.address);
+            setBuy(sell);
+            setAmountText("");
+          }}
+        >
+          ⇅ Flip
+        </button>
+      </div>
+      <Field label="You receive">
+        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2">
+          <AssetSelect value={buyMeta.address} onChange={setBuy} options={counterparts(sell)} compact />
+          <div className="field tabular text-ash" data-testid="swap-quote">
+            {quoting ? "Quoting…" : quote ? `≈ ${fmt(quote.quoted, buyMeta.decimals)}` : "—"}
+          </div>
+        </div>
+      </Field>
+
+      <fieldset className="space-y-1.5">
+        <legend className="label mb-1.5">Max slippage</legend>
+        <div className="flex gap-1 rounded-lg border border-rule bg-onyx p-1">
+          {SLIPPAGES.map((b) => (
+            <button
+              key={b}
+              aria-pressed={slippage === b}
+              onClick={() => setSlippage(b)}
+              className={`flex-1 rounded-md px-3 py-1.5 text-sm transition-colors ${slippage === b ? "bg-graphite text-bone" : "text-ash hover:text-bone"}`}
+            >
+              {b / 100}%
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
+      {quote && (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="swap-terms">
+          <dt className="text-ash">Minimum received</dt>
+          <dd className="text-right font-mono tabular">
+            {fmt(quote.minOut, buyMeta.decimals)} {buyMeta.symbol}
+          </dd>
+          <dt className="text-ash">Relayer fee</dt>
+          <dd className="text-right font-mono tabular">
+            {fmt(quote.fee, sellMeta.decimals)} {sellMeta.symbol}
+          </dd>
+          <dt className="text-ash">Route</dt>
+          <dd className="text-right text-ash">Uniswap v4 · {decodeRoute(quote.pair.route).fee / 10_000}% pool</dd>
+        </dl>
+      )}
+      {tooMuch && <Notice tone="warn">That's more than your private {sellMeta.symbol} balance after the relayer fee.</Notice>}
+      {quoteErr && <Notice tone="error">No quote: {quoteErr}</Notice>}
+      {relayer === "error" && <Notice tone="error">The relayer isn't reachable right now, and swaps go through it.</Notice>}
+      {relayer === null && <Notice>Swaps are submitted by the relayer, and this build has none configured.</Notice>}
+
+      <Button busy={busy} disabled={!quote || tooMuch || !haveRelayer} onClick={go}>
+        Swap privately
+      </Button>
+      {needsMerge && (
+        <Button variant="ghost" busy={busy} onClick={merge}>
+          Merge two {sellMeta.symbol} notes first
+        </Button>
+      )}
+      <Steps steps={steps} />
+      {err && <Notice tone="error">{err}</Notice>}
+      <p className="text-xs text-ash">
+        If the price moves past your limit before the swap lands, the pool refuses it and nothing is spent. Testnet pools are thin:
+        small sizes get the best prices.
       </p>
     </div>
   );
