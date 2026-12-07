@@ -2,7 +2,27 @@
 
 Explorer: `https://explorer.testnet.chain.robinhood.com`. Deployer/owner `0x1fdA0DfaAA7a992e10df5cAd7dDB876d58249899` (testnet-only key in `.env`).
 
-## Pool v1 (current), deployed 2026-12-07
+## Pool v2 (deployed, routes pending), 2026-12-07
+v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapAdapter`, route allowlist, agent policy notes with epoch tickets, and per-pool keys. Spec: [SWAP.md](SWAP.md). Machine-readable record: `deployments/testnet-pool-v2.json`.
+
+| Contract | Address |
+|---|---|
+| **Pool** | `0xa6b1874d36aA7C0EED8D70191f3686839336aCEA` (deploy block 162,175,850) |
+| VerifierRegistry | `0x853D82cfd3c97F90B21E2B7822300AEFEc3c5659` |
+| JoinsplitVerifier (new circuit) | `0x3c63A9e9a021B9329fb644FA9f60a20a9dC29C85` |
+| SwapVerifier | `0xBcD4C05A2c932Bb6db5Afc3D23F15Df2365Dc762` |
+| UniV4SwapAdapter | `0x006c722c92afEEA4551f5dcBE41B1c5679eb898D` |
+| Canaries | `0xAfb23444950319594295033E1caC45A181AC992F` |
+| Hatch | `0x2971Bcc1c0DF80d41EDA4E1a8baC59ECA90095B3` |
+| Uniswap v4 PoolManager (ours: testnet has no canonical one) | `0x0360a2FB588875fB9BB80d8B5eb008837CFf4756` |
+| V4MiniQuoter | `0x00ddD022f8D01A28359F932b65e3d7c1Cd540372` |
+
+- **Routes:** AMZN/AMD and PLTR/NFLX v4 pools (0.3% fee, full range, about 2 shares per side). Both are queued and must be applied between 2026-12-09 14:11 and 2026-12-16 14:11 UTC (after that they have to be queued again). Until then swaps revert with an unknown route; shield, send and withdraw work now.
+- **Deploy:** 30 transactions, 0.00036 testnet ETH, first tx `0x416035639180a467f8204fcb07e4a338abb8818d40873b68f0f71837b29804c9`. Script `contracts/script/DeployPoolV2.s.sol`; broadcast log in `contracts/broadcast/`.
+- **Relayer:** https://relay.shorproof.dev (0.2.0) serves v1 by default and v2 when a request names it.
+- **Wallet:** still on v1 until the swap end-to-end run passes on v2.
+
+## Pool v1 (current for the wallet), deployed 2026-12-07
 v0 plus the emergency layer: guardian pause, per-asset outflow limits with an exit floor, `VerifierRegistry`, Shor Bounty canaries and the hatch. Spec: [EMERGENCY.md](EMERGENCY.md).
 
 | Contract | Address |
@@ -107,12 +127,12 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 | Withdraw 0.1 TSLA from C to a fresh address, **under the production CSP** | [0xe9c24cec…](https://explorer.testnet.chain.robinhood.com/tx/0xe9c24cec3e6e754df5e34b0d0d80e6fced992c8100cdf731e720e11b98aa60c8) | **relayer** | 4,658,893 | Proved in 0.38 s. Production build served with the production headers; no CSP violations, and no requests except our origin, the RPC and the relayer |
 
 ## What v1 does NOT do yet (be honest about this in public)
-- **No private swaps yet.** Shield, private send and withdraw only.
+- **No private swaps on v1.** Shield, private send and withdraw only. Swaps are in Pool v2 (above).
 - **One relayer, and we run it.** It sees the sender's IP address (as does Cloudflare in front of it) and the withdrawal it submits, but not which deposit is being spent. With few users, timing and amounts can still link deposits to withdrawals.
 - **The indexer isn't deployed.** The wallet rebuilds the tree from chain logs itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **Admin keys are secp256k1.** The owner and guardian are one testnet EOA. Hash-based admin signatures (`PQAuthorizer`) come later.
 - **The hatch only helps if it triggers first.** Once BN254 is broken, forged notes could be claimed against the hatch root, so the canaries and the guardian have to fire before that happens ([EMERGENCY.md](EMERGENCY.md)).
-- **A hatch claim publishes the claimant's spend key.** It's bound to the chain, but it covers every pool on that chain until the circuit gets a pool-specific claim key (before mainnet).
+- **A hatch claim publishes the claimant's spend key.** On v1 that key is per chain (legacy derivation). From v2 on, wallets derive keys per (chain, pool), so a claim exposes no key used anywhere else.
 - **Issuer controls apply.** The Stock token's pause, blocklist and `adminBurn` can freeze or burn pool-held tokens (`docs/spikes/PHASE0.md` §5).
 - **Unaudited.** Testnet only.
 

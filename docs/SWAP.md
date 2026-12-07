@@ -116,8 +116,8 @@ Including the pool address means a hatch claim in one pool reveals nothing that 
 2. **Rehearsal on a fork** (2026-12-07, passed): `anvil --fork-url <testnet> --code-size-limit 98304`, broadcast the script to the fork, turn the AMZN/AMD route on with `anvil_setStorageAt` (`routeAllowed` is slot 1068) instead of waiting two days, run a relayer against the fork, then `E2E_RPC_URL=… E2E_DEPLOYMENT=… E2E_RELAYER_URL=… pnpm --filter @shorproof/sdk e2e:swap`.
    - All five steps passed with real proofs: shield, owner swap (the quote matched the executed output exactly), fund agent 0 under a policy, agent swap (ticket 0 of 3), and owner revoke. Each wallet found its notes by syncing Pool events.
    - Gas on the fork: swaps about 4.87M, joinsplits about 4.64M.
-3. **Deploy** with `--broadcast`, write `deployments/testnet-pool-v2.json` (pool, deploy block, quoter, routes), and add the pool to the public relayer with `RELAYER_EXTRA_POOLS`.
-4. **After 2 days**, within 7: `forge script script/DeployPoolV2.s.sol --sig "applyRoutes(address)" <pool> --broadcast`.
+3. **Deploy** (done 2026-12-07): Pool `0xa6b1874d36aA7C0EED8D70191f3686839336aCEA`, recorded in `deployments/testnet-pool-v2.json` and [TESTNET.md](TESTNET.md). The public relayer serves it (`deploy/vps/deploy-relayer.sh <host> --add-pool <pool>`).
+4. **After 2 days**, within 7 (from 2026-12-09 14:11 UTC): `forge script script/DeployPoolV2.s.sol --sig "applyRoutes(address)" <pool> --broadcast`.
 5. **Prove it live:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/sdk e2e:swap`.
 6. **Then switch the web wallet** to v2 (per-pool keys, v2 addresses, swaps). Not before: the wallet build carries the v2 joinsplit circuit, which v1's verifier rejects. Its keys follow `KEY_SCOPE` (apps/web/src/lib/config.ts), which is built from the deployment's pool, so pointing `CURRENT_TESTNET_POOL` at v2 switches keys and addresses with it.
 
