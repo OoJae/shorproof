@@ -44,7 +44,8 @@ $BB write_solidity_verifier -k "$OUT/vk" -o "$SOL_OUT/$NAME.sol" -t "$TARGET"
 sed -i.bak "s/^contract HonkVerifier is/contract $NAME is/" "$SOL_OUT/$NAME.sol" && rm -f "$SOL_OUT/$NAME.sol.bak"
 grep -q "^contract $NAME is" "$SOL_OUT/$NAME.sol" || { echo "rename failed"; exit 1; }
 grep -q "BaseZKHonkVerifier" "$SOL_OUT/$NAME.sol" || { echo "verifier is not the ZK variant — refusing"; exit 1; }
-shasum -a 256 "$SOL_OUT/$NAME.sol" | tee "$SOL_OUT/$NAME.sol.sha256"
+# File name only, so the checksum file carries no machine path (check with: cd "$SOL_OUT" && shasum -a 256 -c "$NAME.sol.sha256").
+(cd "$SOL_OUT" && shasum -a 256 "$NAME.sol") | tee "$SOL_OUT/$NAME.sol.sha256"
 cp "$OUT/proof" "$OUT/public_inputs" "$ROOT/../contracts/test/fixtures/$CIRCUIT/" 2>/dev/null || {
   mkdir -p "$ROOT/../contracts/test/fixtures/$CIRCUIT" && cp "$OUT/proof" "$OUT/public_inputs" "$ROOT/../contracts/test/fixtures/$CIRCUIT/"; }
 

@@ -51,3 +51,4 @@ for (const name of names) {
 }
 writeFileSync(join(HERE, "../src/prover/circuits.json"), JSON.stringify(meta, null, 2) + "\n");
 console.log(`public/circuits/{${names.join(",")}}.json`, meta);
+console.log("now run: node circuits/scripts/scrub-paths.mjs (strips absolute paths from file_map)");

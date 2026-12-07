@@ -1,9 +1,9 @@
 {
   "circuits": {
-    "swap": "64a4d7f5485ea26166b68b40d070cc680e365bae70f03757803a411cfcd4352a",
-    "joinsplit": "9cd7f8771e0e711b44f12c1e33c5cce9105132d4727f7f759109346ebee9488f",
-    "order": "87112d2bd71a63c7d3466070c3422a5c470394027bd7b5d6ec9861e7c07256ba",
-    "batch": "be7c258129fff86d31f34cf57cbd97ccbe5acfa9da8b33c0d6f531cf506399b3"
+    "swap": "86c2e2bc35c4ebd68d9cbddbb8ca25993891852a6bc93e6e44a9d9a5eec089cd",
+    "joinsplit": "4fbf89f8ca4b90d8da9df31c4ba2076d17e1917446a6d89a6940cbbde9f8613d",
+    "order": "840ceb05eeec21d198a8ed8eef64e03913a12ec9eb627599b2536b9779d5e4f6",
+    "batch": "483be47acebc8206b3d90e7a53cb75508b9451f8f47ffaf3fd5bce4c9796273b"
   },
   "crs": {
     "points": 32768,
