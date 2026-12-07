@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.30;
 
-import {ISwapAdapter} from "../interfaces/ISwapAdapter.sol";
+import {IBatchAdapter} from "../interfaces/ISwapAdapter.sol";
 import {IERC20Minimal} from "../interfaces/IERC20Minimal.sol";
 import {IPoolManagerV4, IUnlockCallbackV4, PoolKey, SwapParams} from "../interfaces/IUniswapV4.sol";
 
@@ -11,7 +11,9 @@ import {IPoolManagerV4, IUnlockCallbackV4, PoolKey, SwapParams} from "../interfa
 ///         be swapped (no price limit is set), so the Pool's note accounting is exact.
 /// @dev    UNAUDITED. Holds no funds between calls: the Pool sends `amountIn` right before `swap`,
 ///         and the output goes straight from the PoolManager to the Pool.
-contract UniV4SwapAdapter is ISwapAdapter, IUnlockCallbackV4 {
+contract UniV4SwapAdapter is IBatchAdapter, IUnlockCallbackV4 {
+    /// @dev v4's LPFeeLibrary.DYNAMIC_FEE_FLAG: the fee is set per swap by a hook.
+    uint24 internal constant DYNAMIC_FEE_FLAG = 0x800000;
     /// @dev TickMath.MIN_SQRT_PRICE + 1 and MAX_SQRT_PRICE - 1 (v4-core): "no limit" either way.
     uint160 internal constant MIN_LIMIT = 4295128740;
     uint160 internal constant MAX_LIMIT = 1461446703485210103287273052203988822378723970341;
@@ -45,6 +47,15 @@ contract UniV4SwapAdapter is ISwapAdapter, IUnlockCallbackV4 {
         else if (key.currency0 != tokenOut || key.currency1 != tokenIn) revert BadRoute();
         if (key.currency0 == address(0) || amountIn == 0 || amountIn > uint256(type(int256).max)) revert BadRoute();
         amountOut = abi.decode(manager.unlock(abi.encode(key, zeroForOne, amountIn)), (uint256));
+    }
+
+    /// @notice Twice the pool's static LP fee, in basis points, rounded up (fee is in pips:
+    ///         3000 = 0.30% -> 60). Dynamic-fee pools have no fixed fee and are refused.
+    function roundTripFeeBps(bytes calldata route) external pure returns (uint256) {
+        if (route.length != 160) revert BadRoute();
+        PoolKey memory key = abi.decode(route, (PoolKey));
+        if (key.fee & DYNAMIC_FEE_FLAG != 0 || key.fee > 1_000_000) revert BadRoute();
+        return (2 * uint256(key.fee) + 99) / 100;
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {

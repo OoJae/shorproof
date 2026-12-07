@@ -10,3 +10,10 @@ interface ISwapAdapter {
         external
         returns (uint256 amountOut);
 }
+
+/// @notice What Pool v3's batch settlement also needs: the venue's fee for a round trip on
+///         `route` (in, then back out), in basis points. It bounds how far a batch's price may
+///         favour the side that trades on the AMM over the side that doesn't (docs/BATCH.md).
+interface IBatchAdapter is ISwapAdapter {
+    function roundTripFeeBps(bytes calldata route) external view returns (uint256);
+}

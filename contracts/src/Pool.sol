@@ -525,7 +525,7 @@ contract Pool is PoseidonMerkleTree {
         if (level > capacity) level = capacity;
     }
 
-    function _consumeOutflow(address token, uint256 amount) private {
+    function _consumeOutflow(address token, uint256 amount) internal {
         uint256 level = availableOutflow(token);
         if (amount > level) revert RateLimited();
         outflowBuckets[token] = Bucket({level: uint128(level - amount), updatedAt: uint64(block.timestamp)});
@@ -700,7 +700,7 @@ contract Pool is PoseidonMerkleTree {
         emit HatchTriggered(root, nextLeafIndex, msg.sender);
     }
 
-    function _requireLive() private view {
+    function _requireLive() internal view {
         if (hatchTriggeredAt != 0) revert HatchActive();
         if (block.timestamp < pausedUntil) revert Paused();
     }
@@ -725,7 +725,7 @@ contract Pool is PoseidonMerkleTree {
         return a > b ? a : b;
     }
 
-    function _min(uint256 a, uint256 b) private pure returns (uint256) {
+    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
         return a < b ? a : b;
     }
 
@@ -737,7 +737,7 @@ contract Pool is PoseidonMerkleTree {
         return a < b ? a : b;
     }
 
-    function _safeTransfer(address token, address to, uint256 amount) private {
+    function _safeTransfer(address token, address to, uint256 amount) internal {
         _callOptionalReturn(token, abi.encodeCall(IERC20Minimal.transfer, (to, amount)));
     }
 

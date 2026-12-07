@@ -154,35 +154,61 @@ contract Hatch {
     ///         must match a commitment made in the commit window. Publishes sk (see docs/EMERGENCY.md,
     ///         "What a hatch claim reveals").
     function reveal(NoteOpening calldata n, address recipient, bytes32 salt) external returns (uint256 nf) {
-        uint256 revealStart = _triggeredAt() + COMMIT_WINDOW;
-        if (block.timestamp < revealStart || block.timestamp >= revealStart + REVEAL_WINDOW) {
-            revert NotRevealWindow();
-        }
+        uint256 revealStart = _revealStart();
         if (recipient == address(0)) revert ZeroRecipient();
         (bool listed,,,) = pool.assets(n.asset);
         if (!listed) revert AssetNotListed();
 
         nf = nullifierOf(n);
         if (pool.nullifierSpent(nf)) revert NullifierSpent();
-        uint256 claimKey = n.policyHash == 0 ? n.sk : n.ownerSk;
-        uint256 ct = commitTime[keccak256(abi.encode(claimKey, nf, recipient, salt))];
+        _claim(nf, n.policyHash == 0 ? n.sk : n.ownerSk, n.asset, n.value, recipient, salt, revealStart);
+    }
+
+    /// @dev Record (or improve) the claim `id` for `value` of `asset`, backed by the commitment
+    ///      keccak256(abi.encode(claimKey, id, recipient, salt)) made in the commit window.
+    function _claim(
+        uint256 id,
+        uint256 claimKey,
+        address asset,
+        uint256 value,
+        address recipient,
+        bytes32 salt,
+        uint256 revealStart
+    ) internal {
+        uint256 ct = commitTime[keccak256(abi.encode(claimKey, id, recipient, salt))];
         if (ct == 0 || ct >= revealStart) revert NoCommit(); // (commit() already enforces < revealStart)
 
-        Claim storage c = claims[nf];
+        Claim storage c = claims[id];
         if (c.commitTime == 0) {
-            claims[nf] = Claim({
-                recipient: recipient, commitTime: uint48(ct), paid: false, asset: n.asset, value: n.value
+            claims[id] = Claim({
+                recipient: recipient, commitTime: uint48(ct), paid: false, asset: asset, value: uint128(value)
             });
-            totalClaimed[n.asset] += n.value;
-            emit Claimed(nf, recipient, n.asset, n.value, ct);
+            totalClaimed[asset] += value;
+            emit Claimed(id, recipient, asset, value, ct);
         } else if (ct < c.commitTime) {
-            // Same nf => same cm => same asset and value (barring a Poseidon2 collision).
-            emit ClaimReplaced(nf, c.recipient, recipient, ct);
+            // Same id => same opening => same asset and value (barring a Poseidon2 collision).
+            emit ClaimReplaced(id, c.recipient, recipient, ct);
             c.recipient = recipient;
             c.commitTime = uint48(ct);
         } else {
             revert NotEarlier();
         }
+    }
+
+    function _revealStart() internal view returns (uint256 revealStart) {
+        revealStart = _triggeredAt() + COMMIT_WINDOW;
+        if (block.timestamp < revealStart || block.timestamp >= revealStart + REVEAL_WINDOW) {
+            revert NotRevealWindow();
+        }
+    }
+
+    /// @dev For an agent note or order, the claim needs the owner's key: policyHash must be
+    ///      P2(T_POLICY, npk(ownerSk), paramsHash).
+    function _checkPolicyOwner(uint256 policyHash, uint256 ownerSk, uint256 paramsHash) internal pure {
+        if (policyHash == 0) return;
+        if (ownerSk >= P || paramsHash >= P) revert NotInField();
+        uint256 ownerNpk = Poseidon2.hash2(T_NPK, Poseidon2.hash2(T_AUTH, ownerSk));
+        if (Poseidon2.hash3(T_POLICY, ownerNpk, paramsHash) != policyHash) revert NotPolicyOwner();
     }
 
     /// @notice Recompute the note's nullifier from its opening, checking that its leaf is under
@@ -193,11 +219,7 @@ contract Hatch {
     function nullifierOf(NoteOpening calldata n) public view returns (uint256 nf) {
         if (n.sk >= P || n.rho >= P || n.policyHash >= P) revert NotInField();
         if (n.value == 0) revert ZeroValue();
-        if (n.policyHash != 0) {
-            if (n.ownerSk >= P || n.paramsHash >= P) revert NotInField();
-            uint256 ownerNpk = Poseidon2.hash2(T_NPK, Poseidon2.hash2(T_AUTH, n.ownerSk));
-            if (Poseidon2.hash3(T_POLICY, ownerNpk, n.paramsHash) != n.policyHash) revert NotPolicyOwner();
-        }
+        _checkPolicyOwner(n.policyHash, n.ownerSk, n.paramsHash);
         uint256 npk = Poseidon2.hash2(T_NPK, Poseidon2.hash2(T_AUTH, n.sk));
         uint256 partialNote = Poseidon2.hash4(T_PNOTE, npk, n.rho, n.policyHash);
         uint256 cm = Poseidon2.hash4(T_CM, partialNote, uint256(uint160(n.asset)), n.value);
@@ -269,7 +291,7 @@ contract Hatch {
         if (block.timestamp < _triggeredAt() + COMMIT_WINDOW + REVEAL_WINDOW) revert RevealWindowOpen();
     }
 
-    function _triggeredAt() private view returns (uint256 t0) {
+    function _triggeredAt() internal view returns (uint256 t0) {
         t0 = pool.hatchTriggeredAt();
         if (t0 == 0) revert HatchNotTriggered();
     }
