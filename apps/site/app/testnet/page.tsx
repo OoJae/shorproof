@@ -18,7 +18,7 @@ const notYet = [
   "There is one relayer, and we run it. It sees your IP address and the withdrawal it submits, but not which deposit it spends. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
   "The emergency layer (deposit caps, withdrawal rate limits, a time-limited guardian pause, the Shor Bounty canaries and the exit hatch) is live but unaudited, and on testnet a single key is both owner and guardian.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
-  "Unaudited. Testnet only. Proof soundness relies on BN254 in v1 (see Honest claims).",
+  "Unaudited. Testnet only. Proof soundness relies on BN254, which the Ethereum Foundation now treats as insecure, so there will be no mainnet pool on these proofs (see Honest claims).",
 ];
 
 function Run({ title, intro, txs }: { title: string; intro: string; txs: TestnetTx[] }) {

@@ -67,14 +67,14 @@ const collection: { n: string; name: string; status: Status; body: string; href?
     n: "05",
     name: "The Shor Bounty",
     status: "Next",
-    body: "Live quantum canaries on-chain. Break secp256k1 or BN254, claim the bounty, and the exit hatch opens for everyone.",
+    body: "Live canaries on-chain. Break secp256k1 or BN254, claim the bounty, and the exit hatch opens for everyone.",
     art: "p-bounty",
   },
   {
     n: "06",
     name: "Audits and mainnet",
     status: "Before mainnet",
-    body: "Two independent audits, per-asset deposit caps, and a published date for retiring today's proof system.",
+    body: "Hash-based proofs in place of today's BN254 proofs, two independent audits, and per-asset deposit caps.",
     art: "p-mainnet",
   },
 ];

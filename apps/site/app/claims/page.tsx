@@ -16,8 +16,8 @@ const rows: { prop: string; v1: string; later: string; s: S }[] = [
   },
   {
     prop: "Funds safe against a live quantum attacker",
-    v1: "No. v1 proof soundness relies on BN254, which a quantum computer breaks. Mitigations: deposit caps, withdrawal rate limits, quantum canaries, a hash-based exit hatch, and a published BN254 sunset date.",
-    later: "Yes, with hash-based STARK proofs verified on-chain",
+    v1: "No. v1 proof soundness relies on BN254. On 6 December 2026 the Ethereum Foundation said BN254 should be treated as insecure, even against non-quantum attackers. v1 runs on testnet only, and we won't open a mainnet pool on BN254 proofs. Testnet mitigations: deposit caps, withdrawal rate limits, canaries and a hash-based exit hatch.",
+    later: "Yes, with hash-based proofs verified on-chain. Required before any mainnet pool.",
     s: "no",
   },
   {
@@ -97,8 +97,8 @@ export default function Claims() {
             <p className="serif text-[clamp(1.5rem,1.1rem+1.6vw,2.5rem)] leading-[1.2]">
               “v1 uses the zero-knowledge variant of UltraHonk, whose hiding comes from random masking rather than a
               hardness assumption. Under the scheme&apos;s analysis (under independent review), recorded proofs reveal
-              nothing about private inputs, even to a quantum adversary. Soundness depends on BN254 and fails once a
-              cryptographically relevant quantum computer exists.”
+              nothing about private inputs, even to a quantum adversary. Soundness depends on BN254, which the Ethereum
+              Foundation now treats as insecure even against classical attackers, so v1 runs on testnet only.”
             </p>
             <figcaption className="mt-8 max-w-[56ch] text-ash">
               If you&apos;re a cryptographer and you disagree, we want to hear it. Tell us publicly. We&apos;ll update this
