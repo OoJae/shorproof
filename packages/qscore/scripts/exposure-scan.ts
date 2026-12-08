@@ -70,8 +70,10 @@ async function rawRpc<T>(method: string, params: unknown[]): Promise<T> {
       });
       body = await res.text();
     } catch (e) {
+      // Network failures (offline, DNS, connect timeouts) are waited out however long they last:
+      // a dropped connection shouldn't kill a scan that's hours in. Progress is saved every 30 s anyway.
       release();
-      if (attempt >= 8) throw e;
+      if (attempt === 3 || attempt % 30 === 29) log(`network down? retrying ${method}: ${(e as Error).message.slice(0, 80)}`);
       await sleep(Math.min(60_000, 1_000 * 2 ** attempt));
       continue;
     }
