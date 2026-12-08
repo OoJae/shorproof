@@ -16,7 +16,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { address } = await params;
   const title = `Is ${shortAddress(decodeURIComponent(address))} Shorproof?`;
   // Shareable, but kept out of search indexes: these pages are about individual wallets.
-  return { title, openGraph: { title }, twitter: { title }, robots: { index: false, follow: true } };
+  // `twitter` replaces the layout's object rather than merging, so restate the large card here.
+  return {
+    title,
+    openGraph: { title },
+    twitter: { card: "summary_large_image", site: `@${X_HANDLE}`, title },
+    robots: { index: false, follow: true },
+  };
 }
 
 // Near-monochrome: copper only for an exposed key.
