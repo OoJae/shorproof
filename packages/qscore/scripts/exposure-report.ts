@@ -51,12 +51,14 @@ const codeInfoAbi = parseAbi(["function info(address[] accounts) view returns (u
 /**
  * Raw JSON-RPC batches, paced per endpoint. Public RPCs count every call inside a batch: Robinhood Chain's
  * answers 429 above roughly 20 calls a second from one address, Base's rejects items in large batches.
- * A 429 or network error slows the endpoint down; a run of successes speeds it back up to its floor.
+ * A 429 or network error slows the endpoint down and moves it to its next URL, if it has more than one;
+ * a run of successes speeds it back up to its floor.
  */
 interface Endpoint {
   name: string;
   chainId: number;
-  url: string;
+  urls: string[];
+  url: number; // index into urls
   batch: number;
   floorMs: number; // minimum gap between batch starts
   gapMs: number;
@@ -65,13 +67,15 @@ interface Endpoint {
   /** Robinhood Chain must answer for every holder; other chains give up after a few rounds (→ "unknown"). */
   required: boolean;
 }
-const ep = (name: string, chainId: number, url: string, batch: number, floorMs: number, required = false): Endpoint =>
-  ({ name, chainId, url, batch, floorMs, gapMs: floorMs, next: 0, streak: 0, required });
-const RH = ep("Robinhood Chain", 4663, RH_RPC, 20, 1_000, true);
+const ep = (name: string, chainId: number, urls: string[], batch: number, floorMs: number, required = false): Endpoint =>
+  ({ name, chainId, urls, url: 0, batch, floorMs, gapMs: floorMs, next: 0, streak: 0, required });
+const urls = (env: string | undefined, ...fallbacks: string[]) => (env ? [env] : fallbacks);
+const RH = ep("Robinhood Chain", 4663, [RH_RPC], 20, 1_000, true);
 const OTHERS = [
-  ep("Ethereum", 1, process.env.ETHEREUM_RPC_URL ?? "https://ethereum-rpc.publicnode.com", 100, 400),
-  ep("Arbitrum One", 42161, process.env.ARBITRUM_RPC_URL ?? "https://arb1.arbitrum.io/rpc", 40, 600),
-  ep("Base", 8453, process.env.BASE_RPC_URL ?? "https://mainnet.base.org", 10, 400),
+  // Public Ethereum RPCs that accept 50-call batches (checked 2026-12-09; publicnode had started refusing connections).
+  ep("Ethereum", 1, urls(process.env.ETHEREUM_RPC_URL, "https://eth-mainnet.public.blastapi.io", "https://1rpc.io/eth", "https://ethereum-rpc.publicnode.com"), 50, 600),
+  ep("Arbitrum One", 42161, urls(process.env.ARBITRUM_RPC_URL, "https://arb1.arbitrum.io/rpc"), 40, 600),
+  ep("Base", 8453, urls(process.env.BASE_RPC_URL, "https://mainnet.base.org"), 10, 400),
 ];
 
 async function slot(e: Endpoint): Promise<void> {
@@ -79,7 +83,8 @@ async function slot(e: Endpoint): Promise<void> {
   if (wait > 0) await sleep(wait);
   e.next = Math.max(Date.now(), e.next) + e.gapMs;
 }
-function backoff(e: Endpoint, ms: number): void {
+function backoff(e: Endpoint, ms: number, rotate = false): void {
+  if (rotate && e.urls.length > 1) e.url = (e.url + 1) % e.urls.length;
   e.gapMs = Math.min(e.floorMs * 4, Math.round(e.gapMs * 1.5));
   e.streak = 0;
   e.next = Date.now() + ms;
@@ -95,7 +100,7 @@ function success(e: Endpoint): void {
 async function post(e: Endpoint, calls: { method: string; params: unknown[] }[]): Promise<(unknown | null)[]> {
   await slot(e);
   try {
-    const res = await fetch(e.url, {
+    const res = await fetch(e.urls[e.url]!, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(calls.map((c, id) => ({ jsonrpc: "2.0", id, ...c }))),
@@ -103,7 +108,7 @@ async function post(e: Endpoint, calls: { method: string; params: unknown[] }[])
     });
     const body = (await res.json().catch(() => null)) as { id?: number; result?: unknown; error?: unknown }[] | null;
     if (res.status === 429 || !Array.isArray(body)) {
-      backoff(e, res.status === 429 ? 5_000 : 2_000);
+      backoff(e, res.status === 429 ? 5_000 : 2_000, true);
       return calls.map(() => null);
     }
     const out: (unknown | null)[] = calls.map(() => null);
@@ -112,7 +117,7 @@ async function post(e: Endpoint, calls: { method: string; params: unknown[] }[])
     else success(e);
     return out;
   } catch {
-    backoff(e, 5_000);
+    backoff(e, 5_000, true);
     return calls.map(() => null);
   }
 }
@@ -122,10 +127,11 @@ async function nonces(e: Endpoint, addrs: string[]): Promise<(number | null)[]> 
   const out: (number | null)[] = addrs.map(() => null);
   let pending = addrs.map((_, i) => i);
   for (let round = 0; pending.length > 0; round++) {
-    if (!e.required && round >= 5) break;
+    // Other chains get three quick rounds; what's still missing is "unknown" and re-checked on the next run.
+    if (!e.required && round >= 3) break;
     if (round > 0) {
       if (round % 10 === 3) log(`${e.name}: ${pending.length} nonce reads still failing, retrying`);
-      await sleep(Math.min(60_000, 2_000 * 2 ** Math.min(round, 5)));
+      await sleep(e.required ? Math.min(60_000, 2_000 * 2 ** Math.min(round, 5)) : 2_000 * round);
     }
     const failed: number[] = [];
     for (let k = 0; k < pending.length; k += e.batch) {

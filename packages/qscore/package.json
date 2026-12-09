@@ -12,7 +12,8 @@
     "score": "tsx scripts/score.ts",
     "exposure:scan": "tsx scripts/exposure-scan.ts",
     "exposure:holders": "tsx scripts/exposure-holders.ts",
-    "exposure:report": "tsx scripts/exposure-report.ts"
+    "exposure:report": "tsx scripts/exposure-report.ts",
+    "exposure:publish": "tsx scripts/exposure-publish.ts"
   },
   "dependencies": {
     "@shorproof/chain": "workspace:*",
