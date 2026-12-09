@@ -24,5 +24,10 @@
   "txs": {
     "first": "0x416035639180a467f8204fcb07e4a338abb8818d40873b68f0f71837b29804c9",
     "pool": "0x57aa02c83a744116490c17039505d565749a1e5ff15aee290532553ad89c2129"
+  },
+  "routesApplied": {
+    "at": "2026-12-09",
+    "AMZN/AMD": "0x9b4250ef6f532d5e6302e57eed0d948110f771ae00a7c9156d78fe37d0b961e0",
+    "PLTR/NFLX": "0x7d89f3f045f5eda965b94f6e5e672ecc2ebf30e3f383ecebed880a4ed17c0b65"
   }
 }

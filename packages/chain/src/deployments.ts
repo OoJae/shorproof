@@ -50,7 +50,7 @@ export const POOL_V1_TESTNET: PoolDeployment = {
 /**
  * Pool v2 on Robinhood Chain testnet (2026-12-07): v1 plus private swaps through Uniswap v4
  * (swap circuit, UniV4SwapAdapter, route allowlist, agent policies) and per-pool keys. Routes
- * open 2 days after deploy. Details: deployments/testnet-pool-v2.json and docs/SWAP.md.
+ * applied 2026-12-09. Details: deployments/testnet-pool-v2.json and docs/SWAP.md.
  */
 export const POOL_V2_TESTNET: PoolDeployment = {
   version: "v2",
@@ -70,7 +70,7 @@ export const POOL_V2_TESTNET: PoolDeployment = {
 };
 
 /**
- * The testnet pool apps should use. Stays on v1 until v2's routes are live and the swap e2e has
- * passed (docs/SWAP.md, "Testnet rollout"): switching it also switches web wallet keys.
+ * The testnet pool apps should use. v2 since 2026-12-09, after its routes went live and the swap
+ * e2e passed through the public relayer (docs/TESTNET.md). Switching it also switches web wallet keys.
  */
-export const CURRENT_TESTNET_POOL = POOL_V1_TESTNET;
+export const CURRENT_TESTNET_POOL = POOL_V2_TESTNET;
