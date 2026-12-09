@@ -5,6 +5,7 @@ import { Art } from "@/components/brand/Art";
 import type { ArtName } from "@/lib/art";
 import { EXPLORER, TESTNET_TXS } from "@/lib/testnet";
 import { SHOR_ADDRESS } from "@/lib/site";
+import { SHOR_CHART } from "@/lib/treasury";
 
 const chapters = [
   {
@@ -362,9 +363,14 @@ export default function Home() {
                 or any other rights, and nothing here is a promise of value. Always verify the contract address.
                 Imitations exist.
               </p>
-              <Link href="/treasury" className="btn btn-ghost mt-8">
-                Fees and treasury <span className="arrow" aria-hidden>→</span>
-              </Link>
+              <div className="mt-8 flex flex-wrap gap-3">
+                <Link href="/treasury" className="btn btn-ghost">
+                  Fees and treasury <span className="arrow" aria-hidden>→</span>
+                </Link>
+                <a href={SHOR_CHART} target="_blank" rel="noopener noreferrer" className="btn btn-ghost">
+                  Pool on DexScreener <span className="arrow" aria-hidden>↗</span>
+                </a>
+              </div>
             </div>
           </div>
         </section>

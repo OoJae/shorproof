@@ -9,6 +9,7 @@ import { getLenis } from "@/lib/lenis";
 
 const NAV = [
   { href: "/#qscore", label: "Q-Score" },
+  { href: "/exposure", label: "Exposure report" },
   { href: "/claims", label: "Honest claims" },
   { href: "/testnet", label: "Testnet" },
   { href: "/brand", label: "Brand" },

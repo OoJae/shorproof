@@ -6,6 +6,9 @@ export const EXPLORER = "https://robinhoodchain.blockscout.com";
 
 export const SHOR_CA = "0xC15f6014B0be6a0c309B482705f52A6e8C7b3f1E";
 
+/** The $SHOR/ETH Uniswap v4 pool (Pons) on DexScreener. */
+export const SHOR_CHART = "https://dexscreener.com/robinhood/0xacea4a641202c847d9f3f48656c170c020d87c25e8f955156d7d3fd6f50dbcc0";
+
 export const LAUNCH = {
   tx: "0x6fc01dc98434441a69a69c9c18591dd02f165665fc6a9cfb5e4edbf02d7bee2f",
   block: 132491938,

@@ -28,6 +28,7 @@ export const viewport: Viewport = {
 
 const footerNav = [
   { href: "/#qscore", label: "Q-Score" },
+  { href: "/exposure", label: "Exposure report" },
   { href: "/claims", label: "Honest claims" },
   { href: "/testnet", label: "Testnet" },
   { href: "/treasury", label: "$SHOR treasury" },

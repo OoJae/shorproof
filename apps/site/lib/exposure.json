@@ -1,0 +1,151 @@
+{
+  "generatedAt": "2026-12-09T08:08:48.143Z",
+  "chain": "Robinhood Chain mainnet (chain ID 4663)",
+  "scan": {
+    "fromBlock": 14108649,
+    "fromTime": "2026-07-19T19:56:46.000Z",
+    "toBlock": 132542332,
+    "toTime": "2026-12-07T20:47:50.000Z",
+    "transfers": 113521019,
+    "balancesReadUntil": "2026-12-09T03:33:27.336Z"
+  },
+  "minUsd": 1,
+  "pricedTokens": 32,
+  "totalTokens": 205,
+  "coverage": {
+    "valueWeighted": 0.9907321904253349,
+    "minToken": 0.99,
+    "medianToken": 0.990406
+  },
+  "exposedShare": 0.931752795614104,
+  "eoaUsd": 46318354,
+  "foundUsd": 129154664,
+  "pricedSupplyUsd": 130420092,
+  "byStatus": {
+    "exposed": {
+      "holders": 103543,
+      "usd": 43157256
+    },
+    "notObserved": {
+      "holders": 6340,
+      "usd": 3161098
+    },
+    "contract": {
+      "holders": 32772,
+      "usd": 82833993
+    },
+    "keyless": {
+      "holders": 3,
+      "usd": 2317
+    }
+  },
+  "firstSeenOn": [
+    {
+      "chain": "Robinhood Chain",
+      "holders": 101420,
+      "usd": 39109950
+    },
+    {
+      "chain": "Ethereum",
+      "holders": 1484,
+      "usd": 3872155
+    },
+    {
+      "chain": "Arbitrum One",
+      "holders": 242,
+      "usd": 85418
+    },
+    {
+      "chain": "Base",
+      "holders": 397,
+      "usd": 89734
+    }
+  ],
+  "notObservedWithRpcGapsUsd": 0,
+  "tokens": [
+    {
+      "symbol": "NVDA",
+      "exposed": 7665514,
+      "eoa": 7855386,
+      "contract": 10761757,
+      "coverage": 0.990002
+    },
+    {
+      "symbol": "SPCX",
+      "exposed": 6015866,
+      "eoa": 6592629,
+      "contract": 7846199,
+      "coverage": 0.990046
+    },
+    {
+      "symbol": "SPY",
+      "exposed": 5100072,
+      "eoa": 6390651,
+      "contract": 12475383,
+      "coverage": 0.990101
+    },
+    {
+      "symbol": "CRCL",
+      "exposed": 4152082,
+      "eoa": 4377574,
+      "contract": 3631862,
+      "coverage": 0.99209
+    },
+    {
+      "symbol": "GOOGL",
+      "exposed": 3742571,
+      "eoa": 3818017,
+      "contract": 3976410,
+      "coverage": 0.990003
+    },
+    {
+      "symbol": "QQQ",
+      "exposed": 2664286,
+      "eoa": 2773080,
+      "contract": 6082071,
+      "coverage": 0.996317
+    },
+    {
+      "symbol": "MSTR",
+      "exposed": 2497596,
+      "eoa": 2994437,
+      "contract": 3355247,
+      "coverage": 0.990077
+    },
+    {
+      "symbol": "SNDK",
+      "exposed": 1529191,
+      "eoa": 1543422,
+      "contract": 5930179,
+      "coverage": 0.990001
+    },
+    {
+      "symbol": "TSLA",
+      "exposed": 1470716,
+      "eoa": 1516864,
+      "contract": 2789208,
+      "coverage": 0.991209
+    },
+    {
+      "symbol": "META",
+      "exposed": 1428441,
+      "eoa": 1432487,
+      "contract": 4294309,
+      "coverage": 0.990011
+    },
+    {
+      "symbol": "MU",
+      "exposed": 1048167,
+      "eoa": 1105257,
+      "contract": 2797404,
+      "coverage": 0.991547
+    },
+    {
+      "symbol": "AMZN",
+      "exposed": 757235,
+      "eoa": 769738,
+      "contract": 1546795,
+      "coverage": 0.990471
+    }
+  ]
+}

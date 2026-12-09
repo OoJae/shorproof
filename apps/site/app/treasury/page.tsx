@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { PageHero } from "@/components/ui/PageHero";
-import { EXPLORER, FOUNDER_BUYS, LAUNCH, LEDGER, SHOR_CA, UPDATED, short } from "@/lib/treasury";
+import { EXPLORER, FOUNDER_BUYS, LAUNCH, LEDGER, SHOR_CA, SHOR_CHART, UPDATED, short } from "@/lib/treasury";
 
 export const metadata: Metadata = {
   title: "$SHOR treasury",
@@ -65,6 +65,12 @@ export default function Treasury() {
             rows={[
               ["Contract", <Addr key="ca" a={SHOR_CA} kind="token" />],
               ["Network", "Robinhood Chain mainnet (chain ID 4663)"],
+              [
+                "Pool",
+                <a key="p" href={SHOR_CHART} {...ext} className={link}>
+                  SHOR/ETH on DexScreener ↗
+                </a>,
+              ],
               ["Supply", "1,000,000,000 SHOR, fixed. All of it went into the Uniswap v4 pool at launch."],
               [
                 "Launched",

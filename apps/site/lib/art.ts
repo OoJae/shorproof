@@ -43,6 +43,7 @@ export const ART = {
   "hero-testnet": hero(16, 0.45, 0.18),
   "hero-brand": hero(14, 0.28, 0.2),
   "hero-treasury": hero(12, 0.36, 0.22),
+  "hero-exposure": hero(18, 0.4, 0.2),
   "cert-danger": cert(COPPER),
   "cert-warn": cert(BONE),
   "cert-neutral": cert(ASH),
