@@ -2,6 +2,9 @@
 export const EXPLORER = "https://explorer.testnet.chain.robinhood.com";
 
 export const CONTRACTS: { name: string; address: string }[] = [
+  { name: "Pool v2 (private swaps, current)", address: "0xa6b1874d36aA7C0EED8D70191f3686839336aCEA" },
+  { name: "Swap verifier (ZK UltraHonk)", address: "0xBcD4C05A2c932Bb6db5Afc3D23F15Df2365Dc762" },
+  { name: "Uniswap v4 swap adapter", address: "0x006c722c92afEEA4551f5dcBE41B1c5679eb898D" },
   { name: "Pool v1 (emergency layer)", address: "0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad" },
   { name: "Verifier registry (14-day timelock)", address: "0xDf291d6Fd0e70e4783d5f7b2bc951d179021781B" },
   { name: "Joinsplit verifier (ZK UltraHonk)", address: "0xfc4DdA534f9a2aDF5eCe8919C00c377E6deFc11d" },
@@ -12,10 +15,55 @@ export const CONTRACTS: { name: string; address: string }[] = [
   { name: "Relayer for earlier local runs", address: "0x047747aC2b18D5Cf15Bf19aeFcE5FBAa9918030a" },
 ];
 
-export type TestnetTx = { run: "relayer" | "wallet"; label: string; step: string; hash: string; gas?: string; sender: string; note: string };
+export type TestnetTx = { run: "swap" | "relayer" | "wallet"; label: string; step: string; hash: string; gas?: string; sender: string; note: string };
 
-/** Runs on Pool v1. The Pool v0 runs are kept in docs/TESTNET.md. */
+/** "swap" ran on Pool v2 (2026-12-09); "relayer" and "wallet" on Pool v1. Pool v0 runs are in docs/TESTNET.md. */
 export const TESTNET_TXS: TestnetTx[] = [
+  {
+    run: "swap",
+    label: "Shield 0.2 AMD",
+    step: "Shield 0.2 AMD (test) into Pool v2",
+    hash: "0x6e33c0150f648095ef199bad52db606d1f513fe0c2afc93054d462c0c3e12a78",
+    gas: "974,149",
+    sender: "Depositor",
+    note: "The only transaction the deposit wallet sends. Everything after it goes through the relayer.",
+  },
+  {
+    run: "swap",
+    label: "Private swap",
+    step: "Swap 0.05 AMD for 0.0486 AMZN privately",
+    hash: "0x523b916171b90b5749b168d392b0d943fe040f7a1454959b3d842575a345a57c",
+    gas: "4,871,229",
+    sender: "Relayer",
+    note: "Through a Uniswap v4 pool, with the minimum set from a fresh quote at 1% slippage. Proof made on a laptop in 1.27 s; verifying it on-chain is 3.5M of the 4.87M gas.",
+  },
+  {
+    run: "swap",
+    label: "Fund an agent",
+    step: "Give an AI agent 0.05 AMD under a policy",
+    hash: "0x5a182563351c65157083656f9608107b4933aacfb51d9be2827edbfc0a9bc77f",
+    gas: "4,644,176",
+    sender: "Relayer",
+    note: "The policy lives inside the note: only AMD/AMZN on this route, at most 0.02 per swap, 3 swaps a day, for 7 days. Nothing about it is public.",
+  },
+  {
+    run: "swap",
+    label: "Agent swap",
+    step: "The agent swaps 0.02 AMD for 0.0188 AMZN",
+    hash: "0x07ee8dfbdad95e3f4961ab73da9ac6b8d8296402ecffbc38e63bb5bb3ce8a051",
+    gas: "4,860,833",
+    sender: "Relayer",
+    note: "Proved with the agent's own key and the policy, in 1.24 s. The agent can trade inside the policy, but can't withdraw or send the funds anywhere.",
+  },
+  {
+    run: "swap",
+    label: "Revoke",
+    step: "The owner takes back the agent's remaining 0.029 AMD",
+    hash: "0x11504af5a76fe6e4376587d6cc7fa78fa6b877537b30206113ad54cb6c748c67",
+    gas: "4,644,090",
+    sender: "Relayer",
+    note: "Moves the agent's change back into a plain owner note, which ends the agent's access.",
+  },
   {
     run: "relayer",
     label: "Shield 1 AMD",

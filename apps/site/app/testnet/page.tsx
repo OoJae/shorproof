@@ -14,7 +14,7 @@ const figures = [
 ];
 
 const notYet = [
-  "No private swaps yet. You can shield, send privately and withdraw; trading inside the pool comes next.",
+  "Private swaps run on two test routes (AMZN/AMD and PLTR/NFLX) through Uniswap v4 pools we deployed ourselves, because the testnet has no official one. Each pool holds about two shares a side, so prices move a lot.",
   "There is one relayer, and we run it. It sees your IP address and the withdrawal it submits, but not which deposit it spends. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
   "The emergency layer (deposit caps, withdrawal rate limits, a time-limited guardian pause, the Shor Bounty canaries and the exit hatch) is live but unaudited, and on testnet a single key is both owner and guardian.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
@@ -63,7 +63,7 @@ export default function Testnet() {
     <>
       <PageHero kicker="Building in public · Chain 46630" lines={["Live on", <em key="t">Robinhood Chain testnet.</em>]} art="hero-testnet">
         <p>
-          Real test stock tokens, shielded and spent with real zero-knowledge proofs. Every transaction is below. Check
+          Real test stock tokens, shielded, swapped and spent with real zero-knowledge proofs. Every transaction is below. Check
           them yourself, or try it in the{" "}
           <a className="link text-bone hover:text-copper" href="https://app.shorproof.dev">
             testnet wallet
@@ -102,13 +102,18 @@ export default function Testnet() {
         </section>
 
         <Run
+          title="Private swaps and an AI agent"
+          intro="Pool v2, 9 December 2026. Shield test AMD, swap part of it for AMZN privately, give an AI agent a budget under a policy, let it trade, then take the rest back. Every step after the deposit was submitted by relay.shorproof.dev with a proof made on a laptop."
+          txs={TESTNET_TXS.filter((t) => t.run === "swap")}
+        />
+        <Run
           title="Through the public relayer"
-          intro="Shield one test AMD, withdraw part of it to a brand-new address, then spend the change note that only ever existed inside the pool. Both private spends were submitted by relay.shorproof.dev, so the depositor's wallet never appears in them."
+          intro="Pool v1. Shield one test AMD, withdraw part of it to a brand-new address, then spend the change note that only ever existed inside the pool. Both private spends were submitted by relay.shorproof.dev, so the depositor's wallet never appears in them."
           txs={TESTNET_TXS.filter((t) => t.run === "relayer")}
         />
         <Run
           title="In the wallet"
-          intro="The same pool from the browser wallet: the proof is generated on the user's device and the private key never leaves it."
+          intro="Pool v1, from the browser wallet: the proof is generated on the user's device and the private key never leaves it."
           txs={TESTNET_TXS.filter((t) => t.run === "wallet")}
         />
 

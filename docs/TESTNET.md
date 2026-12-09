@@ -4,7 +4,7 @@ Explorer: `https://explorer.testnet.chain.robinhood.com`. Deployer/owner `0x1fdA
 
 **Verifying source on an explorer:** every contract listed here was compiled with `SPDX-License-Identifier: UNLICENSED` headers. The repo moved to Apache-2.0 headers afterwards, and that changes the metadata hash at the end of the compiled bytecode. To verify a deployed contract, use the sources from commit `9c4a33d` or earlier.
 
-## Pool v2 (deployed, routes pending), 2026-12-07
+## Pool v2 (current for the wallet, private swaps), deployed 2026-12-07
 v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapAdapter`, route allowlist, agent policy notes with epoch tickets, and per-pool keys. Spec: [SWAP.md](SWAP.md). Machine-readable record: `deployments/testnet-pool-v2.json`.
 
 | Contract | Address |
@@ -19,12 +19,25 @@ v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapA
 | Uniswap v4 PoolManager (ours: testnet has no canonical one) | `0x0360a2FB588875fB9BB80d8B5eb008837CFf4756` |
 | V4MiniQuoter | `0x00ddD022f8D01A28359F932b65e3d7c1Cd540372` |
 
-- **Routes:** AMZN/AMD and PLTR/NFLX v4 pools (0.3% fee, full range, about 2 shares per side). Both are queued and must be applied between 2026-12-09 14:11 and 2026-12-16 14:11 UTC (after that they have to be queued again). Until then swaps revert with an unknown route; shield, send and withdraw work now.
+- **Routes:** AMZN/AMD and PLTR/NFLX v4 pools (0.3% fee, full range, about 2 shares per side). Applied on 2026-12-09 after the 2-day delay: AMZN/AMD [0x9b4250ef…](https://explorer.testnet.chain.robinhood.com/tx/0x9b4250ef6f532d5e6302e57eed0d948110f771ae00a7c9156d78fe37d0b961e0), PLTR/NFLX [0x7d89f3f0…](https://explorer.testnet.chain.robinhood.com/tx/0x7d89f3f045f5eda965b94f6e5e672ecc2ebf30e3f383ecebed880a4ed17c0b65) (51,372 gas each).
 - **Deploy:** 30 transactions, 0.00036 testnet ETH, first tx `0x416035639180a467f8204fcb07e4a338abb8818d40873b68f0f71837b29804c9`. Script `contracts/script/DeployPoolV2.s.sol`; broadcast log in `contracts/broadcast/`.
-- **Relayer:** https://relay.shorproof.dev (0.2.0) serves v1 by default and v2 when a request names it.
-- **Wallet:** still on v1 until the swap end-to-end run passes on v2.
+- **Relayer:** https://relay.shorproof.dev (0.2.0) serves v1 by default and v2 when a request names it. Its nginx site forwarded only `/relay` until 2026-12-09, so the first swap attempt got a 404 from nginx (after shielding 0.2 AMD, [0xfc2b630f…](https://explorer.testnet.chain.robinhood.com/tx/0xfc2b630f89f65995a5cc3c5356b7d543e462d10bf2c28bf56bb35701908e5ef2)). `/swap` is forwarded now, under the same 6-a-minute limit.
+- **Wallet:** switched to v2 on 2026-12-09, after the run below. Wallet keys are per pool, so v1 notes stay on v1.
 
-## Pool v1 (current for the wallet), deployed 2026-12-07
+### End-to-end on v2: private swaps and an agent (2026-12-09)
+`E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/sdk e2e:swap`. Every spend went through the public relayer; proofs were made on a laptop. After each step the wallets re-synced from Pool events and found their new notes themselves.
+
+| Step | Tx | Sender | Gas | Notes |
+|---|---|---|---|---|
+| Shield 0.2 AMD | [0x6e33c015…](https://explorer.testnet.chain.robinhood.com/tx/0x6e33c0150f648095ef199bad52db606d1f513fe0c2afc93054d462c0c3e12a78) | deposit wallet | 974,149 | |
+| Owner swap 0.05 AMD → 0.04864 AMZN | [0x523b9161…](https://explorer.testnet.chain.robinhood.com/tx/0x523b916171b90b5749b168d392b0d943fe040f7a1454959b3d842575a345a57c) | **public relayer** | 4,871,229 | Minimum from a fresh quote with 1% slippage (got exactly the quote). Proved in 1,265 ms. Proof verification: 3,502,449 gas (72%), measured with `cast run` |
+| Fund agent 0 with 0.05 AMD under a policy | [0x5a182563…](https://explorer.testnet.chain.robinhood.com/tx/0x5a182563351c65157083656f9608107b4933aacfb51d9be2827edbfc0a9bc77f) | **public relayer** | 4,644,176 | Policy: AMD/AMZN on this route, ≤ 0.02 per swap, fee ≤ 0.002, 3 swaps a day, 7 days. Proved in 1,145 ms |
+| Agent swap 0.02 AMD → 0.01880 AMZN | [0x07ee8dfb…](https://explorer.testnet.chain.robinhood.com/tx/0x07ee8dfbdad95e3f4961ab73da9ac6b8d8296402ecffbc38e63bb5bb3ce8a051) | **public relayer** | 4,860,833 | Proved with the agent's key and the policy only (ticket 0 of 3). Proved in 1,243 ms |
+| Owner revokes the agent's 0.029 AMD | [0x11504af5…](https://explorer.testnet.chain.robinhood.com/tx/0x11504af5a76fe6e4376587d6cc7fa78fa6b877537b30206113ad54cb6c748c67) | **public relayer** | 4,644,090 | Moves the agent's change back to a plain owner note. Proved in 1,105 ms |
+
+At the testnet's 0.01 gwei, a private swap costs about 0.0000487 ETH of gas.
+
+## Pool v1 (the wallet's pool until 2026-12-09), deployed 2026-12-07
 v0 plus the emergency layer: guardian pause, per-asset outflow limits with an exit floor, `VerifierRegistry`, Shor Bounty canaries and the hatch. Spec: [EMERGENCY.md](EMERGENCY.md).
 
 | Contract | Address |
