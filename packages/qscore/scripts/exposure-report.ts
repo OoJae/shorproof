@@ -16,23 +16,143 @@
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPublicClient, http, type Address, type PublicClient } from "viem";
-import { arbitrum, base, mainnet } from "viem/chains";
+import { createPublicClient, http, parseAbi, type Address, type PublicClient } from "viem";
 import { MAX_EQUITY_FEED_AGE_SECONDS, STOCK_TOKENS, chainlinkAggregatorAbi, robinhood, stockTokenAbi } from "@shorproof/chain";
-import { accountKind, exposureStatus, formatUsd, isKeylessAddress, type ChainNonce, type ExposureStatus } from "../src/classify";
+import { accountKind, exposureStatus, formatUsd, isKeylessAddress, type AccountKind, type ChainNonce, type ExposureStatus } from "../src/classify";
 import { EXPOSURE_DIR as OUT, coverage, type HoldersState } from "./exposure-lib";
 
 const MIN_USD = Number(process.env.EXPOSURE_MIN_USD ?? "1");
-const CHUNK = 100;
+const CHUNK = 400;
 
-const mk = (chain: Parameters<typeof createPublicClient>[0]["chain"], url?: string) =>
-  createPublicClient({ chain, transport: http(url, { batch: { batchSize: 50, wait: 10 }, timeout: 30_000, retryCount: 6, retryDelay: 1_500 }) }) as PublicClient;
-const rh = mk(robinhood, process.env.ROBINHOOD_RPC_URL);
-const others: { name: string; client: PublicClient }[] = [
-  { name: "Ethereum", client: mk(mainnet, process.env.ETHEREUM_RPC_URL ?? "https://ethereum-rpc.publicnode.com") },
-  { name: "Arbitrum One", client: mk(arbitrum, process.env.ARBITRUM_RPC_URL) },
-  { name: "Base", client: mk(base, process.env.BASE_RPC_URL) },
+const RH_RPC = process.env.ROBINHOOD_RPC_URL ?? "https://rpc.mainnet.chain.robinhood.com";
+const rh = createPublicClient({ chain: robinhood, transport: http(RH_RPC, { timeout: 60_000, retryCount: 3, retryDelay: 2_000 }) }) as PublicClient;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${msg}`);
+
+/**
+ * Deployless read of code size and first 3 code bytes for many addresses in one eth_call, so the
+ * contract/EOA/EIP-7702 split costs one call per CHUNK instead of one per holder. Creation bytecode of:
+ *
+ *   contract CodeInfo {  // solc 0.8.28, optimizer 200 runs, evm cancun
+ *     function info(address[] calldata accounts) external view returns (uint256[] memory sizes, bytes3[] memory heads) {
+ *       sizes = new uint256[](accounts.length); heads = new bytes3[](accounts.length);
+ *       for (uint256 i; i < accounts.length; ++i) {
+ *         address a = accounts[i]; uint256 size; bytes32 word;
+ *         assembly { size := extcodesize(a) let p := mload(0x40) mstore(p, 0) extcodecopy(a, p, 0, 3) word := mload(p) }
+ *         sizes[i] = size; heads[i] = bytes3(word);
+ *       }
+ *     }
+ *   }
+ */
+const CODE_INFO =
+  "0x6080604052348015600e575f5ffd5b506103148061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c8063514df4541461002d575b5f5ffd5b61004061003b36600461018e565b610057565b60405161004e9291906101ff565b60405180910390f35b6060808267ffffffffffffffff81111561007357610073610289565b60405190808252806020026020018201604052801561009c578160200160208202803683370190505b5091508267ffffffffffffffff8111156100b8576100b8610289565b6040519080825280602002602001820160405280156100e1578160200160208202803683370190505b5090505f5b83811015610186575f8585838181106101015761010161029d565b905060200201602081019061011691906102b1565b90505f5f823b91506040515f815260035f82863c8051915050818685815181106101425761014261029d565b602002602001018181525050808585815181106101615761016161029d565b6001600160e81b031992909216602092830291909101909101525050506001016100e6565b509250929050565b5f5f6020838503121561019f575f5ffd5b823567ffffffffffffffff8111156101b5575f5ffd5b8301601f810185136101c5575f5ffd5b803567ffffffffffffffff8111156101db575f5ffd5b8560208260051b84010111156101ef575f5ffd5b6020919091019590945092505050565b604080825283519082018190525f9060208501906060840190835b8181101561023857835183526020938401939092019160010161021a565b5050838103602080860191909152855180835291810192508501905f5b8181101561027d5782516001600160e81b031916845260209384019390920191600101610255565b50919695505050505050565b634e487b7160e01b5f52604160045260245ffd5b634e487b7160e01b5f52603260045260245ffd5b5f602082840312156102c1575f5ffd5b81356001600160a01b03811681146102d7575f5ffd5b939250505056fea2646970667358221220f475a5562905242020edb48fd83c7682afe851b0930316c3ac1252c613000a8064736f6c634300081c0033" as const;
+const codeInfoAbi = parseAbi(["function info(address[] accounts) view returns (uint256[] sizes, bytes3[] heads)"]);
+
+/**
+ * Raw JSON-RPC batches, paced per endpoint. Public RPCs count every call inside a batch: Robinhood Chain's
+ * answers 429 above roughly 20 calls a second from one address, Base's rejects items in large batches.
+ * A 429 or network error slows the endpoint down; a run of successes speeds it back up to its floor.
+ */
+interface Endpoint {
+  name: string;
+  chainId: number;
+  url: string;
+  batch: number;
+  floorMs: number; // minimum gap between batch starts
+  gapMs: number;
+  next: number;
+  streak: number;
+  /** Robinhood Chain must answer for every holder; other chains give up after a few rounds (→ "unknown"). */
+  required: boolean;
+}
+const ep = (name: string, chainId: number, url: string, batch: number, floorMs: number, required = false): Endpoint =>
+  ({ name, chainId, url, batch, floorMs, gapMs: floorMs, next: 0, streak: 0, required });
+const RH = ep("Robinhood Chain", 4663, RH_RPC, 20, 1_000, true);
+const OTHERS = [
+  ep("Ethereum", 1, process.env.ETHEREUM_RPC_URL ?? "https://ethereum-rpc.publicnode.com", 100, 400),
+  ep("Arbitrum One", 42161, process.env.ARBITRUM_RPC_URL ?? "https://arb1.arbitrum.io/rpc", 40, 600),
+  ep("Base", 8453, process.env.BASE_RPC_URL ?? "https://mainnet.base.org", 10, 400),
 ];
+
+async function slot(e: Endpoint): Promise<void> {
+  const wait = e.next - Date.now();
+  if (wait > 0) await sleep(wait);
+  e.next = Math.max(Date.now(), e.next) + e.gapMs;
+}
+function backoff(e: Endpoint, ms: number): void {
+  e.gapMs = Math.min(e.floorMs * 4, Math.round(e.gapMs * 1.5));
+  e.streak = 0;
+  e.next = Date.now() + ms;
+}
+function success(e: Endpoint): void {
+  if (++e.streak >= 30) {
+    e.gapMs = Math.max(e.floorMs, Math.round(e.gapMs * 0.9));
+    e.streak = 0;
+  }
+}
+
+/** One batch; each call's result, or null where that call failed. Whole-batch failures return all nulls. */
+async function post(e: Endpoint, calls: { method: string; params: unknown[] }[]): Promise<(unknown | null)[]> {
+  await slot(e);
+  try {
+    const res = await fetch(e.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(calls.map((c, id) => ({ jsonrpc: "2.0", id, ...c }))),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const body = (await res.json().catch(() => null)) as { id?: number; result?: unknown; error?: unknown }[] | null;
+    if (res.status === 429 || !Array.isArray(body)) {
+      backoff(e, res.status === 429 ? 5_000 : 2_000);
+      return calls.map(() => null);
+    }
+    const out: (unknown | null)[] = calls.map(() => null);
+    for (const r of body) if (typeof r.id === "number" && r.error === undefined && r.result != null) out[r.id] = r.result;
+    if (out.some((x) => x === null)) backoff(e, 1_000);
+    else success(e);
+    return out;
+  } catch {
+    backoff(e, 5_000);
+    return calls.map(() => null);
+  }
+}
+
+/** Transaction counts for many addresses; null where the endpoint never answered. */
+async function nonces(e: Endpoint, addrs: string[]): Promise<(number | null)[]> {
+  const out: (number | null)[] = addrs.map(() => null);
+  let pending = addrs.map((_, i) => i);
+  for (let round = 0; pending.length > 0; round++) {
+    if (!e.required && round >= 5) break;
+    if (round > 0) {
+      if (round % 10 === 3) log(`${e.name}: ${pending.length} nonce reads still failing, retrying`);
+      await sleep(Math.min(60_000, 2_000 * 2 ** Math.min(round, 5)));
+    }
+    const failed: number[] = [];
+    for (let k = 0; k < pending.length; k += e.batch) {
+      const idx = pending.slice(k, k + e.batch);
+      const res = await post(e, idx.map((i) => ({ method: "eth_getTransactionCount", params: [addrs[i], "latest"] })));
+      idx.forEach((i, j) => (typeof res[j] === "string" ? (out[i] = Number(BigInt(res[j] as string))) : failed.push(i)));
+    }
+    pending = failed;
+  }
+  return out;
+}
+
+/** eoa / eoa-7702 / contract for many addresses, via the deployless CodeInfo call. */
+async function kinds(addrs: string[]): Promise<AccountKind[]> {
+  if (addrs.length === 0) return [];
+  for (let attempt = 0; ; attempt++) {
+    await slot(RH);
+    try {
+      const [sizes, heads] = await rh.readContract({ code: CODE_INFO, abi: codeInfoAbi, functionName: "info", args: [addrs as Address[]] });
+      success(RH);
+      return sizes.map((s, i) => accountKind(s === 0n ? "0x" : heads[i]));
+    } catch (err) {
+      backoff(RH, Math.min(60_000, 2_000 * 2 ** Math.min(attempt, 5)));
+      if (attempt % 10 === 3) log(`code read failing, retrying: ${(err as Error).message.slice(0, 80)}`);
+    }
+  }
+}
 
 interface Account {
   status: ExposureStatus;
@@ -43,32 +163,44 @@ interface Account {
   unknown: string[];
 }
 
-async function nonce(name: string, client: PublicClient, address: Address): Promise<ChainNonce> {
-  try {
-    return { chainId: client.chain!.id, name, nonce: await client.getTransactionCount({ address }) };
-  } catch {
-    return { chainId: client.chain!.id, name, nonce: null };
+/**
+ * Code check and Robinhood Chain nonce for every address; other chains, in order, only for EOAs that
+ * haven't sent a transaction on any chain checked so far.
+ */
+async function classifyMany(addrs: string[], kindsP: Promise<AccountKind[]>): Promise<Account[]> {
+  const out: Account[] = new Array(addrs.length);
+  const keyed = addrs.map((a, i) => ({ a, i })).filter(({ a, i }) => {
+    if (!isKeylessAddress(a)) return true;
+    out[i] = { status: "keyless", kind: "keyless", seenOn: null, unknown: [] };
+    return false;
+  });
+  const k = await kindsP;
+  const kindOf = new Map(keyed.map(({ i }, j) => [i, k[j]!]));
+  const eoas = keyed.filter(({ i }) => {
+    if (kindOf.get(i) !== "contract") return true;
+    out[i] = { status: "contract", kind: "contract", seenOn: null, unknown: [] };
+    return false;
+  });
+  const seen = new Map<number, ChainNonce[]>(eoas.map(({ i }) => [i, []]));
+  let open = eoas;
+  for (const e of [RH, ...OTHERS]) {
+    if (open.length === 0) break;
+    const n = await nonces(e, open.map(({ a }) => a));
+    open.forEach(({ i }, j) => seen.get(i)!.push({ chainId: e.chainId, name: e.name, nonce: n[j]! }));
+    open = open.filter((_, j) => (n[j] ?? 0) === 0);
   }
-}
-
-/** getCode + Robinhood Chain nonce first; other chains only while no transaction has been seen. */
-async function classify(address: Address): Promise<Account> {
-  if (isKeylessAddress(address)) return { status: "keyless", kind: "keyless", seenOn: null, unknown: [] };
-  const [code, rhNonce] = await Promise.all([rh.getCode({ address }), nonce("Robinhood Chain", rh, address)]);
-  const kind = accountKind(code);
-  if (kind === "contract") return { status: "contract", kind, seenOn: null, unknown: [] };
-  const nonces = [rhNonce];
-  for (const o of others) {
-    if (nonces.some((n) => (n.nonce ?? 0) > 0)) break;
-    nonces.push(await nonce(o.name, o.client, address));
+  for (const { a, i } of eoas) {
+    const list = seen.get(i)!;
+    const kind = kindOf.get(i)!;
+    const status = exposureStatus(kind, list, a);
+    out[i] = {
+      status,
+      kind,
+      seenOn: list.find((x) => (x.nonce ?? 0) > 0)?.name ?? null,
+      unknown: status === "exposed" ? [] : list.filter((x) => x.nonce === null).map((x) => x.name),
+    };
   }
-  const status = exposureStatus(kind, nonces, address);
-  return {
-    status,
-    kind,
-    seenOn: nonces.find((n) => (n.nonce ?? 0) > 0)?.name ?? null,
-    unknown: status === "exposed" ? [] : nonces.filter((n) => n.nonce === null).map((n) => n.name),
-  };
+  return out;
 }
 
 const usd = (amount: bigint, decimals: number, answer: bigint, priceDecimals: number) =>
@@ -123,13 +255,24 @@ async function main() {
   const cachePath = join(OUT, "accounts.json");
   const cache: Record<string, Account> = existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, "utf8")) : {};
   const todo = holders.map(([a]) => a).filter((a) => !cache[a] || cache[a]!.unknown.length > 0);
-  for (let i = 0; i < todo.length; i += CHUNK) {
-    const slice = todo.slice(i, i + CHUNK);
-    const res = await Promise.all(slice.map((a) => classify(a as Address)));
+  const chunks: string[][] = [];
+  for (let i = 0; i < todo.length; i += CHUNK) chunks.push(todo.slice(i, i + CHUNK));
+  const codeFor = (c: string[] | undefined) => kinds((c ?? []).filter((a) => !isKeylessAddress(a)));
+  const started = Date.now();
+  let nextKinds = codeFor(chunks[0]);
+  for (let c = 0; c < chunks.length; c++) {
+    const slice = chunks[c]!;
+    const current = nextKinds;
+    nextKinds = codeFor(chunks[c + 1]); // the next chunk's code read overlaps this chunk's nonce reads
+    const res = await classifyMany(slice, current);
     slice.forEach((a, j) => (cache[a] = res[j]!));
     writeFileSync(cachePath + ".tmp", JSON.stringify(cache));
     renameSync(cachePath + ".tmp", cachePath);
-    if ((i / CHUNK) % 10 === 0) console.log(`classified ${Math.min(i + CHUNK, todo.length)} / ${todo.length}`);
+    if (c % 10 === 0 || c === chunks.length - 1) {
+      const done = Math.min((c + 1) * CHUNK, todo.length);
+      const eta = ((Date.now() - started) / done) * (todo.length - done);
+      log(`classified ${done} / ${todo.length}  RH gap ${RH.gapMs} ms  ETA ${(eta / 3_600_000).toFixed(1)}h`);
+    }
   }
 
   // Aggregate.
