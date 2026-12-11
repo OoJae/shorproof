@@ -1,0 +1,18 @@
+[package]
+name = "fri-spike"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Spike: DEEP-FRI batch openings over BN254's scalar field with keccak Merkle trees, for measuring a Solidity verifier on Robinhood Chain (docs/spikes/HASH_VERIFIER.md)"
+publish = false
+
+[dependencies]
+ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_field"] }
+ark-ff = { version = "0.5", features = ["parallel"] }
+ark-poly = { version = "0.5", features = ["parallel"] }
+ark-std = { version = "0.5", features = ["std"] }
+rayon = "1"
+tiny-keccak = { version = "2", features = ["keccak"] }
+
+[profile.release]
+opt-level = 3
