@@ -27,6 +27,13 @@ if (circuits.pool !== DEPLOYMENT.version) {
 export const RPC_URL: string = import.meta.env.VITE_RPC_URL || CHAIN.rpcUrls.default.http[0]!;
 /** Relayer base URL. Without one, private sends and withdrawals are submitted by your own wallet. */
 export const RELAYER_URL: string | undefined = import.meta.env.VITE_RELAYER_URL || undefined;
+/**
+ * Indexer base URL (services/indexer). With one, the wallet downloads every leaf and nullifier
+ * from it, checks the root with the Pool, and reads only the newest blocks over the RPC. On any
+ * indexer failure it falls back to reading all Pool events over the RPC. Without one, it always
+ * reads Pool events.
+ */
+export const INDEXER_URL: string | undefined = import.meta.env.VITE_INDEXER_URL || undefined;
 export const EXPLORER = CHAIN.blockExplorers.default.url;
 
 export const publicClient = createPublicClient({ chain: CHAIN, transport: http(RPC_URL, { retryCount: 3 }) });

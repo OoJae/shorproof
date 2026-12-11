@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { decodeRoute, minFeeFor, type RelayerInfo, shortAddress } from "@shorproof/sdk";
 import { type Address, erc20Abi, isAddress } from "viem";
-import { type AssetMeta, DEPLOYMENT, EXPLORER, publicClient, SWAP_PAIRS } from "../lib/config";
+import { type AssetMeta, DEPLOYMENT, EXPLORER, INDEXER_URL, publicClient, SWAP_PAIRS } from "../lib/config";
 import type { Connected } from "../lib/evm";
 import { errorText, fmt, parseAmount, shortHex } from "../lib/format";
 import { NeedsMergeError, type PrivateWallet, type SubmitVia, type SwapQuote, type SyncState } from "../lib/privateWallet";
@@ -93,6 +93,14 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
           <p className="font-mono text-[11px] leading-relaxed text-ash">
             {state.syncedBlock > 0n ? `Block ${state.syncedBlock.toLocaleString("en-US")} · ${state.leafCount} notes in the pool, all scanned here` : "Not synced yet"}
             <br />
+            {INDEXER_URL && state.source && (
+              <>
+                {state.source === "indexer"
+                  ? "Pool data from the indexer, root checked with the Pool"
+                  : `Pool data read from Pool events over the RPC${state.indexerError ? ` (the indexer didn't work: ${state.indexerError})` : ""}`}
+                <br />
+              </>
+            )}
             {proverInfo}
           </p>
         </Card>

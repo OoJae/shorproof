@@ -63,9 +63,14 @@ export function contentSecurityPolicy(connect: string[]): string {
   ].join("; ");
 }
 
-const previewConnect = [process.env.VITE_RPC_URL || "https://rpc.testnet.chain.robinhood.com", process.env.VITE_RELAYER_URL].filter(
-  (x): x is string => !!x,
-);
+// CSP sources are origins: the indexer usually sits on the relayer's host under /indexer/.
+const previewConnect = [
+  ...new Set(
+    [process.env.VITE_RPC_URL || "https://rpc.testnet.chain.robinhood.com", process.env.VITE_RELAYER_URL, process.env.VITE_INDEXER_URL]
+      .filter((x): x is string => !!x)
+      .map((x) => new URL(x).origin),
+  ),
+];
 
 export default defineConfig({
   plugins: [dropEmbeddedBbWasm(), react(), tailwindcss()],

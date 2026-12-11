@@ -18,6 +18,15 @@ export VITE_RELAYER_URL="${VITE_RELAYER_URL:-https://relay.shorproof.dev}"
 grep -qF "connect-src 'self' $VITE_RPC_URL $VITE_RELAYER_URL;" deploy/vps/nginx-app.conf || {
   echo "nginx-app.conf's connect-src doesn't match $VITE_RPC_URL $VITE_RELAYER_URL"; exit 1;
 }
+# Optional indexer (e.g. https://relay.shorproof.dev/indexer): its origin must be in connect-src too.
+if [ -n "${VITE_INDEXER_URL:-}" ]; then
+  INDEXER_ORIGIN="$(node -p 'new URL(process.argv[1]).origin' "$VITE_INDEXER_URL")"
+  CONNECT="$(sed -n "s/.*connect-src \([^;]*\);.*/\1/p" deploy/vps/nginx-app.conf)"
+  case " $CONNECT " in
+    *" $INDEXER_ORIGIN "*) ;;
+    *) echo "nginx-app.conf's connect-src doesn't allow the indexer at $INDEXER_ORIGIN"; exit 1 ;;
+  esac
+fi
 
 # The app must prove with the circuits of the pool it targets (src/lib/config.ts also refuses to
 # start on a mismatch). The target is VITE_POOL if set, else CURRENT_TESTNET_POOL.

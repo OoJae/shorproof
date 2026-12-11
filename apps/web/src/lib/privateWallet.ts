@@ -17,6 +17,7 @@ import {
   encodeAddress,
   getRelayerInfo,
   type Hex,
+  IndexerBehindError,
   isVault,
   minFeeFor,
   minOutForSlippage,
@@ -39,12 +40,14 @@ import {
   sealVault,
   swapPublicInputsArray,
   syncFromChain,
+  syncFromIndexer,
   type Vault,
 } from "@shorproof/sdk";
 import { type Address, decodeEventLog, erc20Abi, getAddress, hexToBytes, isAddress, type TransactionReceipt, zeroAddress } from "viem";
 import { prover } from "../prover/client";
-import { type AssetMeta, assetByAddress, DEPLOYMENT, KEY_SCOPE, pairFor, publicClient, RELAYER_URL, type SwapPair } from "./config";
+import { type AssetMeta, assetByAddress, DEPLOYMENT, INDEXER_URL, KEY_SCOPE, pairFor, publicClient, RELAYER_URL, type SwapPair } from "./config";
 import type { Connected } from "./evm";
+import { errorText } from "./format";
 
 // ------------------------------------------------------------------ vault storage
 
@@ -89,7 +92,17 @@ export interface SyncState {
   syncedBlock: bigint;
   leafCount: number;
   balances: Balance[];
+  /**
+   * Where the wallet's view of the pool came from: "indexer" (leaves and spent nullifiers from
+   * the indexer, the newest blocks from Pool events) or "chain" (Pool events only). Null before
+   * the first sync.
+   */
+  source: "indexer" | "chain" | null;
+  /** Why the last sync didn't use the configured indexer, if it failed. */
+  indexerError: string | null;
 }
+
+type OnStep = (s: string) => void;
 
 export class PrivateWallet {
   readonly address: string;
@@ -97,6 +110,12 @@ export class PrivateWallet {
   private spent = new Set<bigint>();
   private cursor: ChainCursor | null = null;
   private syncing: Promise<SyncState> | null = null;
+  /** How many of the indexer's nullifiers we've read (its list only grows). */
+  private indexerNullifiers = 0;
+  /** True when the current view includes data from the indexer. */
+  private fromIndexer = false;
+  private synced = false;
+  private indexerError: string | null = null;
 
   constructor(readonly account: Account) {
     this.address = encodeAddress(addressOf(account), KEY_SCOPE);
@@ -108,40 +127,104 @@ export class PrivateWallet {
     return new NoteScanner({ npk, nk, kemSecretKey: this.account.kem.secretKey });
   }
 
-  /** Pull new pool events. Concurrent calls share one sync. */
-  sync(minBlock?: bigint): Promise<SyncState> {
+  /**
+   * Pull new pool data. Concurrent calls share one sync. `onStep` hears about a fallback from
+   * the indexer to Pool events.
+   */
+  sync(minBlock?: bigint, onStep?: OnStep): Promise<SyncState> {
     if (!this.syncing) {
-      this.syncing = this.syncOnce(minBlock).finally(() => {
+      this.syncing = this.syncOnce(minBlock, onStep).finally(() => {
         this.syncing = null;
       });
     }
     return this.syncing;
   }
 
-  private async syncOnce(minBlock?: bigint): Promise<SyncState> {
+  private reset() {
+    this.scanner = this.freshScanner();
+    this.spent = new Set();
+    this.cursor = null;
+    this.indexerNullifiers = 0;
+    this.fromIndexer = false;
+  }
+
+  /**
+   * With an indexer (VITE_INDEXER_URL): everything it has published, then the newest blocks
+   * from Pool events. Without one, or once it fails: Pool events only, from the deploy block
+   * the first time.
+   */
+  private async syncOnce(minBlock?: bigint, onStep?: OnStep): Promise<SyncState> {
+    let indexer = INDEXER_URL;
     for (let attempt = 1; ; attempt++) {
+      if (indexer) {
+        try {
+          await this.pullFromIndexer(indexer);
+          this.indexerError = null;
+        } catch (e) {
+          indexer = undefined;
+          this.indexerFailed(e, onStep);
+        }
+      }
       try {
+        // After the indexer, the RPC must have reached its block too, or the roots can't match.
+        const floor = INDEXER_URL && this.cursor && (minBlock === undefined || this.cursor.syncedBlock > minBlock) ? this.cursor.syncedBlock : minBlock;
         this.cursor = await syncFromChain(
           publicClient,
           DEPLOYMENT.pool,
           this.cursor ?? { deployBlock: DEPLOYMENT.deployBlock },
           this.scanner,
           this.spent,
-          { minBlock },
+          { minBlock: floor },
         );
+        this.synced = true;
         return this.state();
       } catch (e) {
         // Public RPCs are load-balanced and can lag a block or two: wait and retry.
-        // Anything else (e.g. a root mismatch) means our view may be corrupt: start over.
+        // Anything else (e.g. a root mismatch) means our view may be corrupt: start over,
+        // and leave the indexer out for the rest of this sync if its data was in that view.
         if (!(e instanceof RpcBehindError)) {
-          this.scanner = this.freshScanner();
-          this.spent = new Set();
-          this.cursor = null;
+          if (indexer && this.fromIndexer) {
+            indexer = undefined;
+            this.indexerFailed(e, onStep);
+          }
+          this.reset();
         }
         if (attempt >= 5) throw e;
         await new Promise((r) => setTimeout(r, 1500 * attempt));
       }
     }
+  }
+
+  /**
+   * Everything the indexer has published since our last sync, its root checked with the Pool
+   * (`isKnownRoot` over the RPC). Spent nullifiers come from its full list, so no RPC is asked
+   * about our own nullifiers. Does nothing if the indexer has nothing newer than we have.
+   */
+  private async pullFromIndexer(url: string): Promise<void> {
+    const size = this.scanner.tree.size;
+    const spent = new Set<bigint>();
+    try {
+      const { info, nullifiersSeen } = await syncFromIndexer(url, this.scanner, spent, this.indexerNullifiers, {
+        expect: { chainId: DEPLOYMENT.chainId, pool: DEPLOYMENT.pool },
+        afterBlock: this.cursor?.syncedBlock,
+        isKnownRoot: (root) => publicClient.readContract({ address: DEPLOYMENT.pool, abi: poolAbi, functionName: "isKnownRoot", args: [root] }),
+      });
+      for (const nf of spent) this.spent.add(nf);
+      this.indexerNullifiers = nullifiersSeen;
+      const block = BigInt(info.syncedBlock);
+      this.cursor = { nextBlock: block + 1n, syncedBlock: block, root: this.scanner.tree.root() };
+      this.fromIndexer = true;
+    } catch (e) {
+      if (e instanceof IndexerBehindError) return;
+      // Pages already taken in came from an indexer we no longer trust: rebuild without them.
+      if (this.scanner.tree.size !== size) this.reset();
+      throw e;
+    }
+  }
+
+  private indexerFailed(e: unknown, onStep?: OnStep) {
+    this.indexerError = errorText(e).slice(0, 160);
+    onStep?.(`The indexer didn't work (${this.indexerError}). Syncing from Pool events over the RPC instead…`);
   }
 
   state(): SyncState {
@@ -158,6 +241,8 @@ export class PrivateWallet {
       syncedBlock: this.cursor?.syncedBlock ?? 0n,
       leafCount: this.scanner.tree.size,
       balances: [...by.values()],
+      source: this.synced ? (this.fromIndexer ? "indexer" : "chain") : null,
+      indexerError: this.indexerError,
     };
   }
 
@@ -200,7 +285,7 @@ export class PrivateWallet {
     const r = await publicClient.waitForTransactionReceipt({ hash });
     if (r.status !== "success") throw new Error("shield reverted");
     onStep("Finding your new note…");
-    await this.sync(r.blockNumber);
+    await this.sync(r.blockNumber, onStep);
     return hash;
   }
 
@@ -249,7 +334,7 @@ export class PrivateWallet {
     const { spend: keys, kem } = this.account;
     const asset = assetField(req.asset);
     onStep("Syncing the pool…");
-    await this.sync();
+    await this.sync(undefined, onStep);
 
     // Who submits, and the fee that's bound into the proof.
     let relayer: Address = zeroAddress;
@@ -365,7 +450,7 @@ export class PrivateWallet {
     if (!poolEvents(r).some((ev) => ev.eventName === "Transacted" && sameNullifiers(ev.args.nullifiers, built.public.nullifiers))) {
       throw new Error(`that transaction isn't this spend: ${hash}`);
     }
-    await this.sync(r.blockNumber);
+    await this.sync(r.blockNumber, onStep);
     return hash;
   }
 
@@ -403,7 +488,7 @@ export class PrivateWallet {
     const { spend: keys } = this.account;
     const epoch = swapEpoch();
     onStep("Syncing the pool…");
-    await this.sync();
+    await this.sync(undefined, onStep);
     onStep("Checking the relayer and the price…");
     const info = await this.relayerInfo();
     if (!info) throw new Error("swaps are submitted by the relayer, and this build has none");
@@ -473,7 +558,7 @@ export class PrivateWallet {
       if (ev.eventName === "Swapped" && sameNullifiers(ev.args.swap.nullifiers, p.nullifiers)) amountOut = ev.args.swap.amountOut;
     }
     if (amountOut === null) throw new Error(`that transaction isn't this swap: ${hash}`);
-    await this.sync(r.blockNumber);
+    await this.sync(r.blockNumber, onStep);
     return { hash, amountOut };
   }
 }
