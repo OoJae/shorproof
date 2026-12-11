@@ -119,7 +119,9 @@ The mapping is the same as `syncFromChain` in the SDK. It reads all of a pool's 
 
 **Config** (environment, `services/indexer/src/config.ts`). `INDEXER_POOL` picks the pool; the default is the wallet's pool (v2). The build knows v0–v3 by address, with their versions and deploy blocks. For any other pool, set `INDEXER_POOL_VERSION` (v0–v3; v3 adds the batch events) and `INDEXER_DEPLOY_BLOCK`. `INDEXER_ALLOWED_ORIGIN` sets the CORS origin (default `*`). Also `INDEXER_RPC_URL`, `INDEXER_PORT`, `INDEXER_DATA_DIR`, `INDEXER_CONFIRMATIONS` (8) and `INDEXER_POLL_MS`.
 
-**Docker.** `services/indexer/Dockerfile` (same pattern as the relayer's) runs as a non-root user and holds no secret. It writes its snapshot to `/data`. The plan is to serve it at https://relay.shorproof.dev/indexer/, with nginx stripping the prefix. For Pool v2 the env file needs only `INDEXER_POOL=0xa6b1874d36aA7C0EED8D70191f3686839336aCEA` and `INDEXER_ALLOWED_ORIGIN=https://app.shorproof.dev`. It is not deployed yet.
+**Docker.** `services/indexer/Dockerfile` (same pattern as the relayer's) runs as a non-root user and holds no secret. It writes its snapshot to `/data`. For Pool v2 the env file needs only `INDEXER_POOL=0xa6b1874d36aA7C0EED8D70191f3686839336aCEA` and `INDEXER_ALLOWED_ORIGIN=https://app.shorproof.dev`.
+
+**Deployed** (2026-12-11) at https://relay.shorproof.dev/indexer/ for Pool v2: try [`/info`](https://relay.shorproof.dev/indexer/info). `deploy/vps/deploy-indexer.sh <ssh-host>` builds the image, creates the env file on first run, and starts a read-only container with a 256 MB memory cap. nginx strips the `/indexer` prefix and allows 120 requests a minute per client (`deploy/vps/nginx-relay.conf`). The live wallet at https://app.shorproof.dev is built with `VITE_INDEXER_URL=https://relay.shorproof.dev/indexer`. A fresh wallet synced through it gets the same 10 leaves and 8 nullifiers as the chain, and the Pool's `isKnownRoot` accepts the root.
 
 **Wallet.** With `VITE_INDEXER_URL` set, `apps/web` does this on every sync:
 1. Takes every new leaf and the full nullifier list from the indexer. No RPC is asked about the wallet's own nullifiers.
@@ -167,7 +169,7 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 ## What v1 does NOT do yet
 - **No private swaps on v1.** Shield, private send and withdraw only. Swaps are in Pool v2 (above).
 - **One relayer, and we run it.** It sees the sender's IP address (as does Cloudflare in front of it) and the withdrawal it submits, but not which deposit is being spent. With few users, timing and amounts can still link deposits to withdrawals.
-- **The indexer isn't deployed.** The wallet rebuilds the tree from chain logs itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
+- **One indexer, and we run it.** If it is down or wrong, the wallet falls back to reading Pool events itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **Admin keys are secp256k1.** The owner and guardian are one testnet EOA. Hash-based admin signatures (`PQAuthorizer`) come later.
 - **The hatch only helps if it triggers first.** Once BN254 is broken, forged notes could be claimed against the hatch root, so the canaries and the guardian have to fire before that happens ([EMERGENCY.md](EMERGENCY.md)).
 - **A hatch claim publishes the claimant's spend key.** On v1 that key is per chain (legacy derivation). From v2 on, wallets derive keys per (chain, pool), so a claim exposes no key used anywhere else.
