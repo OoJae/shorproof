@@ -23,8 +23,8 @@ For exactly what v1 does and does not protect, read [docs/CLAIMS.md](docs/CLAIMS
 | SDK: recovery phrase and per-pool keys, `tshor1…` addresses, encrypted vault, notes, tree, witness builders, X-Wing note sealing, note scanner, chain sync, swaps and quotes, agent credentials, batch orders and the batch solver | `packages/sdk` | ✅ 69 tests |
 | Relayer: submits spends for you, so your wallet never appears in them | `services/relayer` | ✅ testnet, public at https://relay.shorproof.dev |
 | Site and brand kit: 3D scroll story, Q-Score, claims, testnet log, `/brand` with downloadable assets | `apps/site` ([brand kit](https://shorproof.dev/brand)) | ✅ **live at [shorproof.dev](https://shorproof.dev)** |
-| Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: synced Pool v0, wallet scan matches on-chain root |
-| **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive, and private swaps; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, live at https://app.shorproof.dev; strict CSP, no third-party requests except the RPC and relayer. Swaps are built and fork-tested, and go live with the switch to Pool v2 ([docs/WEB.md](docs/WEB.md)) |
+| Indexer: every leaf and spent nullifier, root-checked against the chain, same data for every client | `services/indexer` | ✅ testnet: live at relay.shorproof.dev/indexer for Pool v2; the wallet syncs from it, root-checked with the Pool |
+| **Private wallet web app**: recovery phrase, shield, private send, withdraw, receive, and private swaps; proofs made in your browser (~0.3 s) | `apps/web` | ✅ testnet, live at https://app.shorproof.dev; strict CSP, no third-party requests except the RPC and relayer. Private swaps live on Pool v2 since 2026-12-09 ([docs/WEB.md](docs/WEB.md)) |
 | **Private swaps + agent policies (Pool v2)**: swap circuit with in-note agent policies and daily tickets, Uniswap v4 adapter, partial notes | `circuits/swap`, `contracts/src/` | ✅ deployed on testnet; routes live 2026-12-09 after the 2-day timelock ([docs/SWAP.md](docs/SWAP.md)) |
 | **Sealed-size batch auctions (Pool v3)**: orders hide side, size, limit and fee; a solver settles each 10-minute batch at one price with one proof, netting the sides and trading only the residual on Uniswap v4; free cancels; hatch exit for open orders | `circuits/{order,batch}`, `contracts/src/BatchPool.sol` | 🛠 built and tested with real proofs; not deployed ([docs/BATCH.md](docs/BATCH.md)) |
 | **PQAuthorizer**: hash-based (WOTS + Merkle, keccak256) signatures for admin actions, so the Pool's owner isn't an elliptic-curve key | `contracts/src/gov`, `packages/pqauth` | ✅ built and tested on a testnet fork; ownership handover not done yet ([docs/PQAUTH.md](docs/PQAUTH.md)) |
@@ -54,6 +54,7 @@ Copy `.env.example` to `.env`. Never commit `.env` or any key.
 - [EMERGENCY](docs/EMERGENCY.md): pause, rate limits, canaries and the hatch, and what a hatch claim reveals
 - [WEB](docs/WEB.md): the private wallet app, in-browser proving, its security headers
 - [TESTNET](docs/TESTNET.md): deployments and every end-to-end run, with tx links
+- [RELAYER](docs/RELAYER.md): what a relayer can and can't do, and how to run your own
 - [TOOLCHAIN](docs/TOOLCHAIN.md): pinned versions and why
 - [CLEANROOM](docs/CLEANROOM.md): independent-implementation log
 - [$SHOR treasury](https://shorproof.dev/treasury): the token contract, creator-fee wallet and public ledger

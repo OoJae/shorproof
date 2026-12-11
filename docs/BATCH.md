@@ -1,6 +1,6 @@
 # Sealed-size batch auctions (Pool v3)
 
-Status: built and tested locally (circuits, contracts, SDK solver, real-proof fixtures). **Not deployed.** Unaudited.
+Status: built and tested (circuits, contracts, SDK solver, real-proof fixtures). **Deployed on testnet 2026-12-11; its routes open after 2026-12-13 14:32 UTC** (see "Status" below). Unaudited.
 
 A private swap (SWAP.md) hides who traded, but its size and direction are public, like every AMM trade. A batch order hides those as well:
 - the trader commits to a side, size, limit and fee, and escrows the input in the Pool;
@@ -341,5 +341,5 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
 - Gas: `placeOrder` 4.56–4.62M, the cancel 4.55M, the settlement 4.87M.
 
 ## Status
-- **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). It isn't deployed yet.
+- **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). The deployed indexer serves Pool v2. A v3 instance starts when the v3 routes open.
 - **Pool v3 on testnet.** Deployed 2026-12-11 at `0x438b4467F8f833673e868401a3792b98A429739E` (deployments/testnet-pool-v3.json): 21 transactions, 38.1M gas. Its routes can be applied after 2026-12-13 14:32 UTC, so nothing trades before then. The relayer's solver and an end-to-end run on testnet follow.

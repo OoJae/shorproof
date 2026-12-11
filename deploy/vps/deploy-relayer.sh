@@ -91,8 +91,10 @@ if sudo ss -ltnH "sport = :$PORT" | grep -q . && ! sudo docker ps --format '{{.N
   echo "port $PORT is in use by something else; aborting"; exit 1
 fi
 sudo docker rm -f shorproof-relayer >/dev/null 2>&1 || true
+# 512 MB: idle it uses ~20 MB, but the batch solver's proof (bb.js WASM on Alpine) needs more than 256.
+# /data holds the solver's sealed orders and the CRS, so they survive a redeploy.
 sudo docker run -d --name shorproof-relayer --restart unless-stopped \
-  --env-file "$F" -p 127.0.0.1:$PORT:8787 --memory 256m --cpus 0.5 \
+  --env-file "$F" -p 127.0.0.1:$PORT:8787 -v shorproof-relayer:/data --memory 512m --cpus 0.5 \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --log-opt max-size=10m --log-opt max-file=3 \
   "$IMAGE" >/dev/null

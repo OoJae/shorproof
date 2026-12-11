@@ -13,10 +13,13 @@ RUN --mount=type=cache,id=shorproof-pnpm-store,target=/pnpm-store \
     pnpm install --frozen-lockfile --filter "@shorproof/relayer..." \
       --store-dir=/pnpm-store --network-concurrency=4 --fetch-timeout=600000 --fetch-retries=5 \
  && pnpm --filter @shorproof/relayer typecheck
-RUN addgroup -S app && adduser -S app -G app
+RUN addgroup -S app && adduser -S app -G app && mkdir -p /data && chown app:app /data
 USER app
 WORKDIR /repo/services/relayer
-ENV NODE_ENV=production RELAYER_PORT=8787
+# The batch solver (off unless RELAYER_SOLVER_SEED is set) keeps sealed order openings and bb.js's
+# CRS under /data, so the container can run read-only with a volume there.
+ENV NODE_ENV=production RELAYER_PORT=8787 RELAYER_DATA_DIR=/data/orders CRS_PATH=/data/bb-crs
+VOLUME /data
 EXPOSE 8787
 # tsx runs the TypeScript sources of the relayer and its workspace packages directly.
 CMD ["node", "node_modules/tsx/dist/cli.mjs", "src/server.ts"]

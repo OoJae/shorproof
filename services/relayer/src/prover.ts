@@ -13,8 +13,12 @@ import type { BatchProver } from "./solver";
 
 type CompiledCircuit = ConstructorParameters<typeof Noir>[0] & { bytecode: string };
 
-/** circuits/batch has 13,935 gates: 2^14, so 2^15 points cover it with room. */
-const SRS_POINTS = 32_768;
+/**
+ * circuits/batch has 13,935 gates, so 2^15 points would cover it. We ask for 2^17: on Alpine (musl)
+ * bb.js can't run its glibc `bb` binary and falls back to WASM, and bb.js 5.3.0's WASM path rejects a
+ * freshly downloaded CRS that isn't a whole number of 2^17-point (4 MB) blocks.
+ */
+const SRS_POINTS = 131_072;
 
 export function loadBatchCircuit(path: string): CompiledCircuit {
   const bytes = readFileSync(path);
