@@ -340,6 +340,6 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
   - 0.03 AMZN → 0.030399478375985524 AMD.
 - Gas: `placeOrder` 4.56–4.62M, the cancel 4.55M, the settlement 4.87M.
 
-## Not built yet
-- The indexer service serving order and settlement leaves (the SDK's wire format, `OrderLeafWire` and `SettleLeafWire`, is defined; `services/indexer` doesn't emit them yet). Wallets syncing from the chain (`syncFromChain(..., { batch: true })`) already see them.
-- Pool v3 on testnet: the deploy script is ready; v3 isn't deployed yet.
+## Status
+- **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). It isn't deployed yet.
+- **Pool v3 on testnet.** Deployed 2026-12-11 at `0x438b4467F8f833673e868401a3792b98A429739E` (deployments/testnet-pool-v3.json): 21 transactions, 38.1M gas. Its routes can be applied after 2026-12-13 14:32 UTC, so nothing trades before then. The relayer's solver and an end-to-end run on testnet follow.

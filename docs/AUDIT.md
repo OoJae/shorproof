@@ -126,7 +126,7 @@ Agents:
 5. **Agents can trade badly within policy.** Examples: a low minimum, or fees to a relayer the agent controls. The loss is bounded by `(max_in + max_fee) × tickets_per_epoch` per day until revoked.
 6. **Registry slots must keep the same relation.** A replacement verifier must keep the same key, note, nullifier and Merkle derivations. The registry can't check this, and the 14-day review window is the control (EMERGENCY.md).
 7. **Testnet pools are shallow.** Swaps must take `minAmountOut` from a fresh quote. Mainnet routes must point at deep pools.
-8. **Batch privacy has limits** ([BATCH.md](BATCH.md), "What is public"). Per-side totals are public, so a lone order on its side reveals its size; the solver sees every opening (not the owner); order delivery to the solver isn't built yet and must be post-quantum.
+8. **Batch privacy has limits** ([BATCH.md](BATCH.md), "What is public"). Per-side totals are public, so a lone order on its side reveals its size; the solver sees every opening (not the owner). Openings reach the solver sealed to its X-Wing (ML-KEM-768 + X25519) key: the relayer's `POST /order` refuses plaintext and stores openings sealed.
 9. **Not yet independently checked** (open items in CLAIMS.md):
    - the ZK-hiding claim for bb.js 5.3.0's EVM flavour;
    - X-Wing interop against an independent implementation;

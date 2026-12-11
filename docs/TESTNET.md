@@ -107,7 +107,30 @@ pnpm --filter @shorproof/sdk balance:testnet        # scan with the e2e wallet's
 
 First live sync (2026-12-07): 15 leaves, 12 nullifiers, root matched the chain. The wallet scan took 118 ms, its root passed `isKnownRoot`, and it found 15 notes, all spent.
 
-The e2e script still checks each nullifier with its own `nullifierSpent` RPC call. That tells the RPC which nullifiers are yours; wallets should use the indexer's full list instead.
+**What it serves.** `GET /info`, `/leaves?from=&limit=` (500 a page), `/nullifiers?from=&limit=` (5,000 a page) and `/health`. Leaves use the SDK's `LeafWire` format, which `syncFromIndexer` reads:
+
+| Pool | Events followed | Leaves |
+|---|---|---|
+| v0, v1 | `Shielded`, `Transacted` | commitment + ciphertext |
+| v2 | also `Swapped` | both swap leaves carry the swap record (`swap`), no ciphertext |
+| v3 | also `OrderPlaced`, `BatchSettled` | an order's change leaf carries the order record (`order`); each settlement output carries its slot and the batch ratios (`settle`) |
+
+The mapping is the same as `syncFromChain` in the SDK. It reads all of a pool's event types with one `eth_getLogs` per 25,000 blocks. Tests in `services/indexer/test` run the indexer and `syncFromIndexer` against `syncFromChain` on the same synthetic logs, for v2 and for the BatchPoolReal v3 scenario, and require the same notes, orders, spends and priced batches.
+
+**Config** (environment, `services/indexer/src/config.ts`). `INDEXER_POOL` picks the pool; the default is the wallet's pool (v2). The build knows v0–v3 by address, with their versions and deploy blocks. For any other pool, set `INDEXER_POOL_VERSION` (v0–v3; v3 adds the batch events) and `INDEXER_DEPLOY_BLOCK`. `INDEXER_ALLOWED_ORIGIN` sets the CORS origin (default `*`). Also `INDEXER_RPC_URL`, `INDEXER_PORT`, `INDEXER_DATA_DIR`, `INDEXER_CONFIRMATIONS` (8) and `INDEXER_POLL_MS`.
+
+**Docker.** `services/indexer/Dockerfile` (same pattern as the relayer's) runs as a non-root user and holds no secret. It writes its snapshot to `/data`. The plan is to serve it at https://relay.shorproof.dev/indexer/, with nginx stripping the prefix. For Pool v2 the env file needs only `INDEXER_POOL=0xa6b1874d36aA7C0EED8D70191f3686839336aCEA` and `INDEXER_ALLOWED_ORIGIN=https://app.shorproof.dev`. It is not deployed yet.
+
+**Wallet.** With `VITE_INDEXER_URL` set, `apps/web` does this on every sync:
+1. Takes every new leaf and the full nullifier list from the indexer. No RPC is asked about the wallet's own nullifiers.
+2. Checks the rebuilt root with `Pool.isKnownRoot` over the RPC.
+3. Reads the blocks the indexer hasn't published yet from Pool events. That step also checks the root against `Pool.currentRoot()`.
+
+If the indexer fails, serves another pool, or its root doesn't check out, the wallet drops what it took from it and reads Pool events from the deploy block. It says so in the step text and under the balance. Without `VITE_INDEXER_URL`, it reads Pool events only, as before.
+
+The indexer can still withhold data. Then a note is missed, or a spent note looks unspent and its proof reverts. It can't make a wallet accept a wrong tree.
+
+The e2e script still checks each nullifier with its own `nullifierSpent` RPC call. That tells the RPC which nullifiers are yours; wallets use the full list instead.
 
 **Cost at today's mainnet gas (~0.02 gwei, ETH ≈ $1,430):** a shield ≈ 1.0M gas ≈ $0.03. A private transfer or unshield ≈ 4.6M gas ≈ $0.13. Verification is ~3.5M of that; the Poseidon2 tree update (2 leaves + root) is ~0.9M.
 
