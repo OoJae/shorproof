@@ -1,29 +1,26 @@
 /**
- * Shorproof indexer (testnet). Follows the Pool's Shielded/Transacted/Swapped logs and serves
- * the same public data to everyone:
- *
- *   GET /info                       counts, root and synced block
- *   GET /leaves?from=0&limit=500    commitments + ciphertexts (or swap data), in tree order
- *   GET /nullifiers?from=0&limit=5000
+ * Shorproof indexer (testnet). Follows one Pool's leaf and nullifier events (Pool v0–v2:
+ * Shielded, Transacted, Swapped; Pool v3 also OrderPlaced and BatchSettled) and serves the same
+ * public data to everyone (API in src/app.ts).
  *
  * Wallets download everything and decrypt locally (packages/sdk `syncFromIndexer`), so the
  * indexer never learns which notes are whose. Privacy: no request logging of any kind; it
  * logs only sync progress.
  *
  *   pnpm --filter @shorproof/indexer start      (reads the repo-root .env if present)
+ *
+ * Settings: src/config.ts. In Docker: services/indexer/Dockerfile.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createServer, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, http, type PublicClient } from "viem";
 import { robinhoodTestnet } from "@shorproof/chain";
-import { INDEXER_LIMITS, swapToWire, type IndexerInfo, type LeavesPage, type NullifiersPage } from "@shorproof/sdk";
+import { createIndexerServer, VERSION } from "./app";
 import { loadConfig } from "./config";
-import { PoolState, pageParams, type Snapshot } from "./state";
+import { PoolState, type Snapshot } from "./state";
 import { Syncer } from "./sync";
 
-const VERSION = "0.2.0";
 const here = dirname(fileURLToPath(import.meta.url));
 const envFile = join(here, "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -75,74 +72,22 @@ async function loop() {
 
 // ------------------------------------------------------------------ http
 
-const hex32 = (x: bigint) => `0x${x.toString(16).padStart(64, "0")}` as const;
+const server = createIndexerServer(syncer, cfg);
 
-function send(res: ServerResponse, status: number, body: unknown, cache = "no-store") {
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "cache-control": cache,
-    "access-control-allow-origin": cfg.allowedOrigin,
-    "x-content-type-options": "nosniff",
+// `docker stop` sends SIGTERM; as PID 1, node ignores it unless handled. Keep the published state.
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.once(sig, () => {
+    try {
+      saveSnapshot(syncer.state);
+    } catch (e) {
+      console.error(`snapshot not saved: ${(e as Error).message}`);
+    }
+    server.close();
+    process.exit(0);
   });
-  res.end(JSON.stringify(body));
 }
-
-function info(): IndexerInfo & { stale: boolean } {
-  const p = syncer.state.published;
-  return {
-    version: VERSION,
-    chainId: cfg.chainId,
-    pool: cfg.pool,
-    deployBlock: cfg.deployBlock.toString(),
-    syncedBlock: p.syncedBlock.toString(),
-    leafCount: p.leafCount,
-    nullifierCount: p.nullifierCount,
-    root: hex32(p.root),
-    stale: Date.now() - syncer.lastSuccess > 60_000,
-  };
-}
-
-const server = createServer((req, res) => {
-  if (req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "access-control-allow-origin": cfg.allowedOrigin,
-      "access-control-allow-methods": "GET",
-      "access-control-max-age": "86400",
-    });
-    return res.end();
-  }
-  if (req.method !== "GET") return send(res, 405, { error: "GET only" });
-  const url = new URL(req.url ?? "/", "http://indexer");
-  const st = syncer.state;
-  const p = st.published;
-
-  if (url.pathname === "/info" || url.pathname === "/") return send(res, 200, info());
-
-  if (url.pathname === "/leaves") {
-    const q = pageParams(url, INDEXER_LIMITS.leavesPerPage);
-    if (!q) return send(res, 400, { error: "from and limit must be non-negative integers" });
-    const end = Math.min(q.from + q.limit, p.leafCount);
-    const leaves = st.leaves
-      .slice(q.from, end)
-      .map((l) => (l.swap ? { cm: hex32(l.cm), ct: l.ct, swap: swapToWire(l.swap) } : { cm: hex32(l.cm), ct: l.ct }));
-    const body: LeavesPage = { from: q.from, leaves, next: end < p.leafCount ? end : null };
-    // A full page below the published count never changes.
-    return send(res, 200, body, leaves.length === q.limit ? "public, max-age=300" : "no-store");
-  }
-
-  if (url.pathname === "/nullifiers") {
-    const q = pageParams(url, INDEXER_LIMITS.nullifiersPerPage);
-    if (!q) return send(res, 400, { error: "from and limit must be non-negative integers" });
-    const end = Math.min(q.from + q.limit, p.nullifierCount);
-    const nullifiers = st.nullifiers.slice(q.from, end).map(hex32);
-    const body: NullifiersPage = { from: q.from, nullifiers, next: end < p.nullifierCount ? end : null };
-    return send(res, 200, body, nullifiers.length === q.limit ? "public, max-age=300" : "no-store");
-  }
-
-  return send(res, 404, { error: "not found" });
-});
 
 server.listen(cfg.port, () => {
-  console.log(`indexer ${VERSION} for pool ${cfg.pool} on :${cfg.port}`);
+  console.log(`indexer ${VERSION} for pool ${cfg.poolVersion} ${cfg.pool} (from block ${cfg.deployBlock}) on :${cfg.port}`);
   void loop();
 });

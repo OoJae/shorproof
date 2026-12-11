@@ -435,6 +435,12 @@ export interface IndexerInfo {
   leafCount: number;
   nullifierCount: number;
   root: Hex;
+  /** The pool version the indexer was configured for ("v0" … "v3"). */
+  poolVersion?: string;
+  /** True for Pool v3 (BatchPool): order and settlement leaves are served too. */
+  batch?: boolean;
+  /** True when the indexer hasn't reached the chain for a while (its data may be old). */
+  stale?: boolean;
 }
 
 /** SwapLeafInfo on the wire (indexer JSON). */
@@ -588,11 +594,26 @@ export interface IndexerSyncOptions {
    * not when a proof reverts.
    */
   isKnownRoot?: (root: bigint) => Promise<boolean>;
+  /** Refuse an indexer that serves another chain or pool, before reading any page. */
+  expect?: { chainId: number; pool: Hex };
+  /**
+   * The block the caller's state already reflects. An indexer that isn't past it has nothing
+   * new, so `IndexerBehindError` is thrown before anything is read.
+   */
+  afterBlock?: bigint;
 }
+
+/** The indexer has less than the caller already has. Nothing was read or changed. */
+export class IndexerBehindError extends Error {}
 
 /**
  * Pull everything new from an indexer into `scanner` and `spent`. Reads only up to the
  * counts in one `/info` snapshot, so leaves and nullifiers describe the same moment.
+ *
+ * Throws on anything inconsistent. Pages may already be in `scanner` by then, so on an error
+ * other than `IndexerBehindError` the caller should discard it and rebuild (or pass a scanner
+ * it can throw away). Settlement leaves with a price mark their batch as priced, as
+ * `syncFromChain` does.
  */
 export async function syncFromIndexer(
   base: string,
@@ -603,21 +624,35 @@ export async function syncFromIndexer(
 ): Promise<{ info: IndexerInfo; nullifiersSeen: number }> {
   const root = base.replace(/\/$/, "");
   const info = await getIndexerInfo(root);
+  if (opts.expect && (info.chainId !== opts.expect.chainId || String(info.pool).toLowerCase() !== opts.expect.pool.toLowerCase())) {
+    throw new Error(`the indexer serves pool ${info.pool} on chain ${info.chainId}, not ${opts.expect.pool} on ${opts.expect.chainId}`);
+  }
+  if (info.leafCount < scanner.tree.size || info.nullifierCount < nullifiersFrom) {
+    throw new IndexerBehindError(`the indexer has ${info.leafCount} leaves and ${info.nullifierCount} nullifiers; we already have more`);
+  }
+  if (opts.afterBlock !== undefined && BigInt(info.syncedBlock) <= opts.afterBlock) {
+    throw new IndexerBehindError(`the indexer is at block ${info.syncedBlock}; we already have block ${opts.afterBlock}`);
+  }
   for (let from: number | null = scanner.tree.size; from != null && from < info.leafCount; ) {
     const limit = Math.min(INDEXER_LIMITS.leavesPerPage, info.leafCount - from);
     const page: LeavesPage = await getJson<LeavesPage>(`${root}/leaves?from=${from}&limit=${limit}`);
-    scanner.ingest(page.from, page.leaves.map(leafFromWire));
+    const leaves = page.leaves.map(leafFromWire);
+    scanner.ingest(page.from, leaves);
+    // A priced settlement always has at least one output (its fills), so its leaves carry the mark.
+    for (const l of leaves) if (l.settle && (l.settle.den[0] !== 0n || l.settle.den[1] !== 0n)) scanner.markPriced(l.settle.batchKey);
     from = page.leaves.length ? page.next : null;
   }
   let seen = nullifiersFrom;
   for (let from: number | null = nullifiersFrom; from != null && from < info.nullifierCount; ) {
     const limit = Math.min(INDEXER_LIMITS.nullifiersPerPage, info.nullifierCount - from);
     const page: NullifiersPage = await getJson<NullifiersPage>(`${root}/nullifiers?from=${from}&limit=${limit}`);
+    if (page.from !== from) throw new Error(`nullifier page starts at ${page.from}, asked for ${from}`);
     for (const nf of page.nullifiers) spent.add(BigInt(nf));
     seen = page.from + page.nullifiers.length;
     from = page.nullifiers.length ? page.next : null;
   }
   if (scanner.tree.size !== info.leafCount) throw new Error("indexer returned fewer leaves than it advertised");
+  if (seen !== info.nullifierCount) throw new Error("indexer returned a different number of nullifiers than it advertised");
   if (scanner.tree.root() !== BigInt(info.root)) throw new Error("local root != indexer root");
   if (opts.isKnownRoot && !(await opts.isKnownRoot(scanner.tree.root()))) throw new Error("the Pool doesn't know the indexer's root");
   return { info, nullifiersSeen: seen };
