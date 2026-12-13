@@ -1,6 +1,6 @@
 # The private wallet (`apps/web`)
 
-A static React app for Robinhood Chain testnet: create or restore a private account, shield test stock tokens, send them privately, withdraw to any address and receive. Every proof is made in the browser. There's no Shorproof backend except the optional relayer.
+A static React app for Robinhood Chain testnet: create or restore a private account, shield test stock tokens, send them privately, swap them, place sealed batch orders, withdraw to any address and receive. Every proof is made in the browser. There's no Shorproof backend except the optional relayer and indexer.
 
 ```bash
 pnpm --filter @shorproof/web dev        # http://localhost:5173 (fetches the CRS and bb.js WASM on first run)
@@ -8,7 +8,16 @@ VITE_RELAYER_URL=http://127.0.0.1:8787 pnpm --filter @shorproof/web build
 pnpm --filter @shorproof/web preview    # the build, served with the production headers (http://127.0.0.1:4173)
 ```
 
-Environment (build time, all public): `VITE_RPC_URL` (default: the testnet RPC) and `VITE_RELAYER_URL` (if unset, spends can only be submitted from a connected wallet).
+Environment (build time, all public):
+- `VITE_RPC_URL`: default, the testnet RPC.
+- `VITE_RELAYER_URL`: if unset, spends can only be submitted from a connected wallet, and swaps and orders are off.
+- `VITE_INDEXER_URL`: optional. Either one URL, for the pool the build is for, or one per pool: `v3=https://relay.shorproof.dev/indexer-v3,v2=https://relay.shorproof.dev/indexer`. With one, the wallet takes every leaf and nullifier from it, checks its root with the Pool, and reads only the newest blocks over the RPC. On any failure it falls back to Pool events.
+- `VITE_POOL`: a pool other than `CURRENT_TESTNET_POOL` (forks, rollout testing).
+
+## Pools and keys
+- The app runs on Pool v3 (`CURRENT_TESTNET_POOL`) since 2026-12-13, and on Pool v2 from 2026-12-09 until then.
+- Keys are per pool. The same recovery phrase and password open every pool, but each pool gives different keys, a different Shorproof address and its own notes.
+- A v3 build also runs on Pool v2, because v2's joinsplit and swap verifiers have the same bytecode as v3's (equal code hashes on chain, checked 2026-12-13). The balance card links to the other pool. Switching stores the choice in `localStorage` and reloads the app, which then asks to unlock again. That's how notes left on v2 can be withdrawn, sent or swapped. `src/prover/circuits.json` lists v2 under `alsoServes`, and the app refuses any pool its circuits don't serve.
 
 ## Accounts
 - **Create:** the app makes a 24-word recovery phrase in the browser, asks the user to write it down, then checks three random words. The phrase is a Shorproof phrase, not a wallet seed phrase, and the app says so. Key derivation is under "Keys" in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -27,6 +36,11 @@ Environment (build time, all public): `VITE_RPC_URL` (default: the testnet RPC) 
   - Always through the relayer, with a 10-minute deadline. The proof is bound to the UTC day, so swaps pause from 3 minutes before to 1 minute after 00:00 UTC.
   - Before proving, the app checks its `extHash` against the Pool's own `swapExtHash`, so an encoding mismatch fails before anything is sent.
   - Public: the pair, `amountIn`, the output and the price (it's a Uniswap trade). Not public: which account traded.
+- **Batch order (Pool v3; the Swap tab's default there):** the order circuit spends one or two notes like a swap, but the trade is a commitment. The opening (side, size, limit, fee) is sealed with X-Wing to the solver key from the relayer's `/info`, so only the solver reads it ([BATCH.md](BATCH.md)).
+  - Limit: today's quote less the chosen 0.5%, 1% or 3%. The order joins the current 10-minute window, and every order in it fills at one price. If that price misses the limit, the order is refunded and the solver keeps its fee.
+  - The app refuses to place an order unless the relayer runs a solver for this pool. It checks `extHash` against the Pool and the proof's public inputs against the order before sending. It accepts only a receipt from the relayer's address carrying `OrderPlaced` with this order's commitment.
+  - **Your orders** (balance column) lists each order rebuilt from chain data: open (with its closing time), filled (with the amount received), refunded or cancelled. While one is open, the app syncs every 30 s to pick up the settlement.
+  - **Cancel:** proves an unpriced settlement of just that slot (the batch circuit), after reading the Pool's view of the batch. The amount and the fee come back. The receipt must carry the batch's `BatchSettled` event.
 - **Submission:**
   - Default: the relayer, so your wallet never appears in the spend. Its fee and address are bound into the proof.
   - Alternative: the connected wallet, which pays gas and links itself to the spend. The app says so next to the option.
@@ -39,14 +53,14 @@ Environment (build time, all public): `VITE_RPC_URL` (default: the testnet RPC) 
 - **Witness:** `@noir-lang/noir_js` 1.0.0 (matching nargo 1.0.0) computes it from the private inputs.
 - **Proof:** `@aztec/bb.js` 5.3.0 produces a ZK UltraHonk proof with `verifierTarget: "evm"`, inside a module web worker (`src/prover/worker.ts`).
 - **Threads:** COOP/COEP make the page cross-origin isolated, so bb.js gets SharedArrayBuffer and uses up to 16 threads.
-- **Measured:** setup about 0.2 s; a joinsplit proof 0.27–0.38 s and a swap proof 0.38–0.72 s on 10 threads.
-- **Circuits:** loaded on first use (the joinsplit at startup, the swap the first time you swap); they share one CRS and one bb.js instance.
+- **Measured:** setup about 0.2 s; a joinsplit proof 0.27–0.38 s, a swap proof 0.38–0.72 s, an order 0.37 s and a cancel (batch circuit) 0.27 s on 10 threads.
+- **Circuits:** loaded on first use (the joinsplit at startup, the others the first time they're needed); they share one CRS and one bb.js instance.
 
 Every byte the prover loads comes from our own origin:
 
 | File | Source | Check |
 |---|---|---|
-| `circuits/joinsplit.json`, `circuits/swap.json` | `scripts/sync-circuit.mjs <pool version>` from `circuits/target` | bytecode sha256 pinned in `src/prover/circuits.json`, next to the deployed verifier's hash, with the pool version they belong to. The app refuses to start if that version isn't the pool it targets, and `deploy-app.sh` refuses to build it |
+| `circuits/{joinsplit,swap,order,batch}.json` | `scripts/sync-circuit.mjs <pool version>` from `circuits/target` | bytecode sha256 pinned in `src/prover/circuits.json`, next to the deployed verifier's hash, with the pool version they belong to (and `alsoServes`, the pools with the same verifiers). The app refuses to start on a pool they don't serve, and `deploy-app.sh` refuses to build it |
 | `crs/bn254_g1_32768.dat`, `crs/bn254_g2.dat` | `scripts/fetch-crs.mjs`: the first 32,768 uncompressed G1 points (2 MB) and G2 | sha256 pinned in `src/prover/crs.json`; cross-checked against the native `~/.bb-crs` |
 | `bb/barretenberg-threads.wasm.gz`, `bb/barretenberg.wasm.gz` | `scripts/sync-bb-wasm.mjs`, decoded from the lockfile-pinned bb.js | the threaded build must equal the `.wasm.gz` that bb.js ships separately |
 
@@ -71,7 +85,7 @@ manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 
 ## Deploying (live since 2026-12-07)
 The static build is served at https://app.shorproof.dev from the same VPS as the site, and the public testnet relayer at https://relay.shorproof.dev.
-- `deploy/vps/deploy-app.sh <ssh-host>` builds with `VITE_RELAYER_URL=https://relay.shorproof.dev`. It refuses to build if that URL and the RPC don't match `connect-src` in `nginx-app.conf`.
+- `deploy/vps/deploy-app.sh <ssh-host>` builds with `VITE_RELAYER_URL=https://relay.shorproof.dev`. It refuses to build if that URL, the RPC or any indexer in `VITE_INDEXER_URL` isn't allowed by `connect-src` in `nginx-app.conf`. Deploy with `VITE_INDEXER_URL="v3=https://relay.shorproof.dev/indexer-v3,v2=https://relay.shorproof.dev/indexer"`.
 - It uploads to `/var/www/shorproof-app/releases/<sha>`, switches `current` atomically, and keeps three releases.
 - Caching: hashed `assets/` and the fixed CRS are immutable; `index.html`, the circuit and the bb.js WASM are revalidated on every load.
 - The config passes `nginx -t` on 1.18, 1.24 (the server) and 1.27. All security headers reach the browser through Cloudflare unchanged, and Cloudflare injects no scripts.
@@ -102,6 +116,8 @@ Tested this way on 2026-12-07, with the dev server and with the production build
 - a fresh restore from the phrase finding every swap output and change note.
 
 ## Known gaps
-- The live app is on Pool v1, test tokens only. Swaps ship with the switch to v2 ([SWAP.md](SWAP.md#testnet-rollout), step 6).
+- Testnet only, test tokens only. Fund safety rests on BN254 ([CLAIMS.md](CLAIMS.md)).
+- Notes on Pool v1 or earlier are not reachable from this build (their joinsplit verifier differs); a build with `VITE_POOL=v1` and the v1 circuits reaches them.
+- A lone order on its side of a batch reveals its size through the batch totals; orders hide best in busy windows.
 - The anonymity set is tiny. Timing and amounts can still link a deposit to a withdrawal, and the app says so.
 - The browser extension wallet is only used for public steps (shield, or self-submitting a spend). The private keys never touch it.

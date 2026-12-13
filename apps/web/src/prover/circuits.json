@@ -1,5 +1,8 @@
 {
-  "pool": "v2",
+  "pool": "v3",
+  "alsoServes": [
+    "v2"
+  ],
   "joinsplit": {
     "bytecodeSha256": "6d6cff638d99dd71c5824ac6804456f74b13d47e61bc6dfc4ed9854967489536",
     "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
@@ -9,5 +12,15 @@
     "bytecodeSha256": "f26e0e3ea42349ac933e47c2136d36a8e95e6e63e1b157b248eaaed29d5537a2",
     "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
     "verifierSha256": "9cc63b335e3e1a41d71e55fac97a70fe5d3f44cce21f38ba5ca1479538e0195c"
+  },
+  "order": {
+    "bytecodeSha256": "c6840ce659e500b2f7df467fdd0b612b205731b3a57cfe73f025300a6010e30d",
+    "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
+    "verifierSha256": "f72e0236f2a6a936df0b89d25d8de4b8cc59e87d645833d33316dd424508c716"
+  },
+  "batch": {
+    "bytecodeSha256": "0078a121a907be9a457c0d8d9e8449ac2f73ee98f075b0f3eae0b9d3a62aee6a",
+    "noirVersion": "1.0.0+275d3ab1a5c916c6ea73e8d6b943f685f574500c",
+    "verifierSha256": "e5a7ad89a6705c8960834ae2b417924ce7e169902433beed34bf3d95db801b4e"
   }
 }

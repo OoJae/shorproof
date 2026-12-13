@@ -8,7 +8,12 @@ import {
   accountFromEntropy,
   addressOf,
   assetField,
+  BATCH_WINDOW_SECONDS,
+  batchOrdersView,
+  batchPoolAbi,
+  buildCancel,
   buildJoinsplit,
+  buildOrder,
   buildSwap,
   bytesToHex,
   type ChainCursor,
@@ -19,31 +24,40 @@ import {
   type Hex,
   IndexerBehindError,
   isVault,
+  MAX_ORDER_AMOUNT,
   minFeeFor,
   minOutForSlippage,
   type Note,
   NoteScanner,
   noteCommitment,
   openVault,
+  orderOpeningOf,
+  orderPublicInputsArray,
   type OwnedNote,
+  type OwnedOrder,
   partialCommitment,
   poolAbi,
   publicInputsArray,
   quoteExactIn,
   randomField,
   relay,
+  relayCancel,
+  relayOrder,
   relaySwap,
   type RelayerInfo,
   type RelayTransaction,
   RpcBehindError,
   sealOpening,
+  sealOrderOpening,
   sealVault,
+  settlementPublicInputsArray,
   swapPublicInputsArray,
   syncFromChain,
   syncFromIndexer,
   type Vault,
+  XWING_PUBLIC_KEY_BYTES,
 } from "@shorproof/sdk";
-import { type Address, decodeEventLog, erc20Abi, getAddress, hexToBytes, isAddress, type TransactionReceipt, zeroAddress } from "viem";
+import { type Address, decodeEventLog, erc20Abi, getAddress, hexToBytes, isAddress, keccak256, type TransactionReceipt, zeroAddress } from "viem";
 import { prover } from "../prover/client";
 import { type AssetMeta, assetByAddress, DEPLOYMENT, INDEXER_URL, KEY_SCOPE, pairFor, publicClient, RELAYER_URL, type SwapPair } from "./config";
 import type { Connected } from "./evm";
@@ -100,6 +114,8 @@ export interface SyncState {
   source: "indexer" | "chain" | null;
   /** Why the last sync didn't use the configured indexer, if it failed. */
   indexerError: string | null;
+  /** Batch orders (Pool v3), oldest first. Empty on other pools. */
+  orders: OwnedOrder[];
 }
 
 type OnStep = (s: string) => void;
@@ -174,7 +190,7 @@ export class PrivateWallet {
           this.cursor ?? { deployBlock: DEPLOYMENT.deployBlock },
           this.scanner,
           this.spent,
-          { minBlock: floor },
+          { minBlock: floor, batch: DEPLOYMENT.batch !== undefined },
         );
         this.synced = true;
         return this.state();
@@ -243,6 +259,7 @@ export class PrivateWallet {
       balances: [...by.values()],
       source: this.synced ? (this.fromIndexer ? "indexer" : "chain") : null,
       indexerError: this.indexerError,
+      orders: [...this.scanner.orders()],
     };
   }
 
@@ -561,7 +578,177 @@ export class PrivateWallet {
     await this.sync(r.blockNumber, onStep);
     return { hash, amountOut };
   }
+
+  // ---------------------------------------------------------------- batch orders (Pool v3)
+
+  /** The relayer, checked to run a batch solver for this pool, and the solver's X-Wing key. */
+  private async solver(): Promise<{ info: RelayerInfo; relayer: Address; kemPublicKey: Uint8Array }> {
+    if (!DEPLOYMENT.batch) throw new Error("this pool has no batch auctions");
+    const info = await this.relayerInfo();
+    if (!info) throw new Error("orders are placed by the relayer, and this build has none");
+    const s = info.solver;
+    if (!s || !s.pools.map((p) => p.toLowerCase()).includes(DEPLOYMENT.pool.toLowerCase())) {
+      throw new Error("the relayer doesn't run a batch solver for this pool, so nobody would settle the order");
+    }
+    const kemPublicKey = hexToBytes(s.kemPublicKey);
+    if (kemPublicKey.length !== XWING_PUBLIC_KEY_BYTES) throw new Error("the relayer's solver key is malformed");
+    return { info, relayer: getAddress(info.relayer), kemPublicKey };
+  }
+
+  /**
+   * Place a sealed batch order: sell `q.amountIn` for at least `q.minOut`, at the price every
+   * order in the current 10-minute window gets. Its side, size and limit are sealed to the solver
+   * (X-Wing); the chain only sees a commitment. Spends up to two notes; the change comes back.
+   */
+  async placeOrder(q: SwapQuote, onStep: (s: string) => void): Promise<{ hash: Hex; order: OwnedOrder | null }> {
+    const { spend: keys } = this.account;
+    const epoch = swapEpoch();
+    onStep("Syncing the pool…");
+    await this.sync(undefined, onStep);
+    onStep("Checking the relayer's solver and the price…");
+    const { info, relayer, kemPublicKey } = await this.solver();
+    const fee = minFeeFor(info, q.sell.address);
+    if (fee > q.fee) throw new Error("the solver's fee went up since your quote; get a new quote");
+    if (q.amountIn >= MAX_ORDER_AMOUNT || q.minOut >= MAX_ORDER_AMOUNT) throw new Error("amount too large for an order");
+    if (q.minOut <= 0n) throw new Error("the quote gives no usable limit for this size");
+
+    const sell = q.sell.address.toLowerCase() as Address;
+    const buy = q.buy.address.toLowerCase() as Address;
+    const [tokenA, tokenB] = BigInt(sell) < BigInt(buy) ? [sell, buy] : [buy, sell];
+    const inputs = this.selectNotes(q.sell.address, q.amountIn + fee);
+    const pad: Note = { npk: keys.npk, asset: assetField(sell), value: 0n, rho: randomField(), policyHash: 0n };
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 10 * 60);
+    const built = buildOrder({
+      keys,
+      tree: this.scanner.tree,
+      tokenA: assetField(tokenA),
+      tokenB: assetField(tokenB),
+      side: sell === tokenB,
+      amountIn: q.amountIn,
+      minOut: q.minOut,
+      fee,
+      inputs: [inputs[0]!, inputs[1] ?? { note: pad, position: 0 }],
+      route: hexToBytes(q.pair.route),
+      epoch,
+      ticketK: randomField(), // owner notes: any value; the ticket only rate-limits agent notes
+      ext: { chainId: BigInt(DEPLOYMENT.chainId), pool: DEPLOYMENT.pool, deadline },
+    });
+    const p = built.public;
+    const onchainExt = await publicClient.readContract({ address: DEPLOYMENT.pool, abi: poolAbi, functionName: "swapExtHash", args: [zeroAddress, deadline] });
+    if (onchainExt !== p.extHash) throw new Error("this app's order encoding disagrees with the Pool; reload the app");
+
+    onStep("Proving in your browser…");
+    const proof = await prover.prove("order", built.inputs);
+    const expected = orderPublicInputsArray(p);
+    if (proof.publicInputs.length !== expected.length || proof.publicInputs.some((x, i) => x !== expected[i])) {
+      throw new Error("the proof's public inputs don't match the order");
+    }
+    onStep(`Proved in ${(proof.proveMs / 1000).toFixed(2)} s on ${proof.threads} thread${proof.threads === 1 ? "" : "s"}.`);
+
+    onStep("Sealing the order to the solver and sending it through the relayer…");
+    const { txHash: hash } = await relayOrder(
+      RELAYER_URL!,
+      {
+        proof: bytesToHex(proof.proof),
+        root: p.root,
+        nullifiers: p.nullifiers,
+        changeCommitment: p.changeCommitment,
+        changeHint: p.changeHint,
+        orderCommitment: p.commitment,
+        orderHint: p.hint,
+        tokenA,
+        tokenB,
+        route: q.pair.route,
+        epoch: p.epoch,
+        ticket: p.ticket,
+        deadline,
+      },
+      bytesToHex(sealOrderOpening(kemPublicKey, built.opening)),
+      DEPLOYMENT.pool,
+    );
+    onStep("Waiting for confirmation…");
+    const r = await confirmed(hash, relayer);
+    if (!batchEvents(r).some((ev) => ev.eventName === "OrderPlaced" && ev.args.order.orderCommitment === p.commitment)) {
+      throw new Error(`that transaction isn't this order: ${hash}`);
+    }
+    await this.sync(r.blockNumber, onStep);
+    return { hash, order: this.scanner.orders().find((o) => o.commitment === p.commitment) ?? null };
+  }
+
+  /** Cancel an open order: an unpriced settlement of just its slot returns the amount and the fee. */
+  async cancelOrder(o: OwnedOrder, onStep: (s: string) => void): Promise<Hex> {
+    onStep("Syncing the pool…");
+    await this.sync(undefined, onStep);
+    const now = this.scanner.orders().find((x) => x.batchKey === o.batchKey && x.slot === o.slot);
+    if (!now) throw new Error("that order isn't in this wallet");
+    if (now.state !== "open") throw new Error(`that order is already ${now.state}`);
+    const opening = orderOpeningOf(now);
+    if (!opening) throw new Error("this order's fee can't be rebuilt from chain data, so it can't be cancelled here");
+    const route = DEPLOYMENT.swap?.routes.find((x) => BigInt(keccak256(x)) === now.routeId);
+    if (!route) throw new Error("that order's route isn't one this app knows");
+
+    onStep("Reading the batch from the Pool…");
+    const key = `0x${now.batchKey.toString(16).padStart(64, "0")}` as Hex;
+    const [count, open] = await publicClient.readContract({ address: DEPLOYMENT.pool, abi: batchPoolAbi, functionName: "batches", args: [key] });
+    const onChain = await Promise.all(
+      Array.from({ length: Number(count) }, (_, i) =>
+        publicClient.readContract({ address: DEPLOYMENT.pool, abi: batchPoolAbi, functionName: "orderAt", args: [key, BigInt(i)] }),
+      ),
+    );
+    const view = batchOrdersView(Number(open), onChain);
+    if (view[now.slot] !== now.commitment) throw new Error("that order was just settled or cancelled; refresh in a moment");
+    const { relayer } = await this.solver();
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 10 * 60);
+    const c = buildCancel({
+      opening,
+      slot: now.slot,
+      orders: view,
+      tokenA: now.tokenA,
+      tokenB: now.tokenB,
+      ext: { chainId: BigInt(DEPLOYMENT.chainId), pool: DEPLOYMENT.pool, relayer: zeroAddress, deadline },
+    });
+
+    onStep("Proving in your browser…");
+    const proof = await prover.prove("batch", c.inputs);
+    const expected = settlementPublicInputsArray(c.public);
+    if (proof.publicInputs.length !== expected.length || proof.publicInputs.some((x, i) => x !== expected[i])) {
+      throw new Error("the proof's public inputs don't match the cancel");
+    }
+    onStep(`Proved in ${(proof.proveMs / 1000).toFixed(2)} s on ${proof.threads} thread${proof.threads === 1 ? "" : "s"}.`);
+
+    onStep("Sending through the relayer…");
+    const addr = (x: bigint) => `0x${x.toString(16).padStart(40, "0")}` as Hex;
+    const { txHash: hash } = await relayCancel(
+      RELAYER_URL!,
+      {
+        proof: bytesToHex(proof.proof),
+        tokenA: addr(now.tokenA),
+        tokenB: addr(now.tokenB),
+        route,
+        window: now.window,
+        filled: [0n, 0n],
+        fees: [0n, 0n],
+        sellA: false,
+        delta: 0n,
+        ammOut: 0n,
+        outputs: c.public.outputs,
+        relayer: zeroAddress,
+        deadline,
+      },
+      DEPLOYMENT.pool,
+    );
+    onStep("Waiting for confirmation…");
+    const r = await confirmed(hash, relayer);
+    if (!batchEvents(r).some((ev) => ev.eventName === "BatchSettled" && BigInt(ev.args.batchKey) === now.batchKey)) {
+      throw new Error(`that transaction isn't this cancel: ${hash}`);
+    }
+    await this.sync(r.blockNumber, onStep);
+    return hash;
+  }
 }
+
+/** When an order's batch closes (unix seconds): the end of its 10-minute window. */
+export const batchClosesAt = (o: Pick<OwnedOrder, "window">): number => Number((o.window + 1n) * BATCH_WINDOW_SECONDS);
 
 export interface SwapQuote {
   pair: SwapPair;
@@ -607,6 +794,20 @@ function poolEvents(r: TransactionReceipt) {
       out.push(decodeEventLog({ abi: poolAbi, data: l.data, topics: l.topics }));
     } catch {
       /* not a Pool event we know */
+    }
+  }
+  return out;
+}
+
+function batchEvents(r: TransactionReceipt) {
+  const pool = DEPLOYMENT.pool.toLowerCase();
+  const out = [];
+  for (const l of r.logs) {
+    if (l.address.toLowerCase() !== pool) continue;
+    try {
+      out.push(decodeEventLog({ abi: batchPoolAbi, data: l.data, topics: l.topics }));
+    } catch {
+      /* not a BatchPool event we know */
     }
   }
   return out;

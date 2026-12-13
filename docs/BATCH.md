@@ -293,6 +293,10 @@ A relayer with `RELAYER_SOLVER_SEED` and `RELAYER_BATCH_POOLS` set runs a solver
 
 The relayer pays gas for placements and cancels and earns only from settled fees. The bounded queue is the only rate limit, which is acceptable on testnet; a mainnet relayer needs a better answer to place-then-cancel griefing. Tests: `services/relayer/test/batch.test.ts`. They cover the wire format, sealing, the policy, the solver against a mock chain, and one real proof of the BatchPoolReal settlement, checked against the fixture's public inputs.
 
+## Web wallet (`apps/web`)
+
+On a pool with batch auctions the Swap tab offers **Batch order** (the default) next to **Swap now**. It quotes the limit from the pool's quoter, refuses to place an order unless the relayer runs a solver for this pool, proves the order in the browser, seals the opening to the solver and checks the `OrderPlaced` receipt. **Your orders** shows each order rebuilt by the scanner and cancels open ones (`buildCancel`, proved in the browser, checked on `BatchSettled`). WEB.md has the details.
+
 ## MCP (`apps/mcp-server`)
 
 When the deployment has batch auctions, `shorproof-mcp` adds `place_order`, `list_orders` and `cancel_order` (MCP.md). It quotes the limit itself, re-checks an agent's policy locally, asks the human above the auto-approve size, seals the opening to the relayer's solver, and checks the `OrderPlaced` or `BatchSettled` receipt. Cancels are proved locally (`buildCancel`) and relayed. There is still no tool that sends or withdraws. Tests: `apps/mcp-server/test/server.test.ts` and `units.test.ts`.
@@ -341,7 +345,7 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
 - Gas: `placeOrder` 4.56–4.62M, the cancel 4.55M, the settlement 4.87M.
 
 ## Status
-- **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). The deployed indexer serves Pool v2. A v3 instance starts when the v3 routes open.
+- **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). A v3 instance runs at https://relay.shorproof.dev/indexer-v3/ since 2026-12-13.
 - **Pool v3 on testnet.** Deployed 2026-12-11 at `0x438b4467F8f833673e868401a3792b98A429739E` (deployments/testnet-pool-v3.json): 21 transactions, 38.1M gas. Routes were applied on 2026-12-13, after the 2-day delay.
 - **Public solver.** From 2026-12-13, the relayer at https://relay.shorproof.dev (0.3.0) runs the solver for Pool v3. Its X-Wing key is in `/info`, and `/order` and `/cancel` are forwarded. The container keeps sealed orders and the CRS in a volume, with 512 MB of memory.
 - **End to end on testnet (2026-12-13), through the public relayer** ([TESTNET.md](TESTNET.md), Pool v3):
@@ -351,3 +355,4 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
   - the private balances add up to the wei;
   - order gas 4.56–4.62M, the cancel 4.55M, the same as on the fork.
   - Script: `pnpm --filter @shorproof/mcp-server e2e:batch:testnet`.
+- **Wallet and MCP server.** Both default to Pool v3 since 2026-12-13. The web wallet's Swap tab places batch orders (its default there), and **Your orders** lists and cancels them; the order and cancel circuits prove in the browser in about 0.3 s (WEB.md, TESTNET.md). `shorproof-mcp` shows the three order tools.

@@ -18,14 +18,21 @@ export VITE_RELAYER_URL="${VITE_RELAYER_URL:-https://relay.shorproof.dev}"
 grep -qF "connect-src 'self' $VITE_RPC_URL $VITE_RELAYER_URL;" deploy/vps/nginx-app.conf || {
   echo "nginx-app.conf's connect-src doesn't match $VITE_RPC_URL $VITE_RELAYER_URL"; exit 1;
 }
-# Optional indexer (e.g. https://relay.shorproof.dev/indexer): its origin must be in connect-src too.
+# Optional indexers: one URL, or one per pool ("v3=https://relay.shorproof.dev/indexer-v3,v2=…").
+# Each one's origin must be in connect-src too.
 if [ -n "${VITE_INDEXER_URL:-}" ]; then
-  INDEXER_ORIGIN="$(node -p 'new URL(process.argv[1]).origin' "$VITE_INDEXER_URL")"
   CONNECT="$(sed -n "s/.*connect-src \([^;]*\);.*/\1/p" deploy/vps/nginx-app.conf)"
-  case " $CONNECT " in
-    *" $INDEXER_ORIGIN "*) ;;
-    *) echo "nginx-app.conf's connect-src doesn't allow the indexer at $INDEXER_ORIGIN"; exit 1 ;;
-  esac
+  # (An assignment, so a malformed URL stops the script under set -e.)
+  INDEXER_ORIGINS="$(node -e '
+    const raw = process.argv[1].trim();
+    const urls = /^v\d+=/.test(raw) ? raw.split(",").map((p) => p.slice(p.indexOf("=") + 1).trim()) : [raw];
+    console.log(urls.map((u) => new URL(u).origin).join("\n"));' "$VITE_INDEXER_URL")"
+  for INDEXER_ORIGIN in $INDEXER_ORIGINS; do
+    case " $CONNECT " in
+      *" $INDEXER_ORIGIN "*) ;;
+      *) echo "nginx-app.conf's connect-src doesn't allow the indexer at $INDEXER_ORIGIN"; exit 1 ;;
+    esac
+  done
 fi
 
 # The app must prove with the circuits of the pool it targets (src/lib/config.ts also refuses to

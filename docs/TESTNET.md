@@ -15,7 +15,8 @@ v2 plus batch orders: an order hides its side, size, limit and fee, and a solver
 | BatchVerifier | `0x41Abd0b9Aa6d829e9c5072f8802C12364fBCb990` |
 
 - **Routes:** AMZN/AMD and PLTR/NFLX, applied 2026-12-13 after the 2-day delay: AMZN/AMD [0x4a9a43f3…](https://explorer.testnet.chain.robinhood.com/tx/0x4a9a43f32758de017b19750d6d0c4ed8826e8069e92fbe2e7e2ef0f0418a997e), PLTR/NFLX [0xad31876a…](https://explorer.testnet.chain.robinhood.com/tx/0xad31876a6f373b9834f090edc212aa74e99dbd953ce386c2ce357cab2e168a56).
-- **Relayer and solver:** from 2026-12-13, https://relay.shorproof.dev runs 0.3.0. It serves v1 (its default pool), v2 and v3, and runs the batch solver for v3. The solver's X-Wing key is in `/info`, and nginx forwards `/order` and `/cancel`. The wallet stays on v2.
+- **Relayer and solver:** from 2026-12-13, https://relay.shorproof.dev runs 0.3.0. It serves v1 (its default pool), v2 and v3, and runs the batch solver for v3. The solver's X-Wing key is in `/info`, and nginx forwards `/order` and `/cancel`.
+- **Wallet, MCP server and indexer:** on v3 since 2026-12-13 (below). Keys are per pool, so notes on v2 stay on v2; the wallet links to Pool v2 to reach them, and the MCP server takes `"pool": "v2"`.
 
 ### End-to-end on v3: a batch through the public relayer (2026-12-13)
 A fresh owner key placed two opposite orders and one more, cancelled that third order, and let the public solver settle the batch. Every proof was made on a laptop, and every order and the cancel went through the public relayer.
@@ -32,13 +33,23 @@ A fresh owner key placed two opposite orders and one more, cancelled that third 
 
 - **Fills:** 0.15 AMD → 0.136898952020604908 AMZN and 0.1 AMZN → 0.109569867253200908 AMD. Both are above their limits and at one price: each side's rate is the other's inverse, to the last digit.
 - **Balances:** the owner's private balance ends at 0.258569867253200908 AMD and 0.335898952020604908 AMZN, exactly 0.3 minus each order and its 0.001 solver fee, plus the fill.
-- **How it ran:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/mcp-server e2e:batch:testnet` drives the MCP server's own Trader pinned to Pool v3 (the MCP server itself stays on v2). The scripted run stopped twice on its own checks, and both are fixed in the script.
+- **How it ran:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/mcp-server e2e:batch:testnet` drives the MCP server's own Trader on Pool v3 (then an explicit deployment; v3 is the server's default since the same day). The scripted run stopped twice on its own checks, and both are fixed in the script.
   1. The RPC confirmed the AMZN shield before its logs were readable, so the first balance check missed that note.
   2. The script expected one approval prompt, but approval counts amount plus fee, so the 0.1 orders (0.101 with the fee) were over its 0.1 limit too.
 
   The cancel and the settlement were finished on the same orders with the same Trader code.
 
-## Pool v2 (current for the wallet, private swaps), deployed 2026-12-07
+### The wallet on v3: an order and a cancel proved in the browser (2026-12-13)
+The local dev build of `apps/web` (the same code as the live app) ran headless Chromium against testnet, the public relayer and the v3 indexer. It restored the e2e owner above from its phrase, then synced from the indexer: 8 leaves, the three earlier orders with their fills and the cancel, and the same balances. It placed an order from the Swap tab and cancelled it from **Your orders**.
+
+| Step | Tx | Gas | Notes |
+|---|---|---|---|
+| Order 0.01 AMD → AMZN | [0x523e1483…](https://explorer.testnet.chain.robinhood.com/tx/0x523e1483677e86f89324258fbff9f3a70a4451d6f5606d57a120d5d1da32e588) | 4,574,138 | limit 0.00887 AMZN, solver fee 0.001 AMD; order circuit proved in the browser in 0.37 s on 10 threads |
+| Cancel it | [0x4f4c5efc…](https://explorer.testnet.chain.robinhood.com/tx/0x4f4c5efc8a42c1af3054ff4115868b4356e7637f8a863d3e976a6f811e025bd7) | 4,549,758 | batch circuit proved in the browser in 0.27 s; 0.011 AMD came back |
+
+No console errors. The relayer and indexer only allow https://app.shorproof.dev as a CORS origin, so the test browser fetched their responses and added a localhost header; nothing on the servers changed.
+
+## Pool v2 (private swaps; the wallet's pool 2026-12-09 to 2026-12-13), deployed 2026-12-07
 v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapAdapter`, route allowlist, agent policy notes with epoch tickets, and per-pool keys. Spec: [SWAP.md](SWAP.md). Machine-readable record: `deployments/testnet-pool-v2.json`.
 
 | Contract | Address |
@@ -151,11 +162,13 @@ First live sync (2026-12-07): 15 leaves, 12 nullifiers, root matched the chain. 
 
 The mapping is the same as `syncFromChain` in the SDK. It reads all of a pool's event types with one `eth_getLogs` per 25,000 blocks. Tests in `services/indexer/test` run the indexer and `syncFromIndexer` against `syncFromChain` on the same synthetic logs, for v2 and for the BatchPoolReal v3 scenario, and require the same notes, orders, spends and priced batches.
 
-**Config** (environment, `services/indexer/src/config.ts`). `INDEXER_POOL` picks the pool; the default is the wallet's pool (v2). The build knows v0–v3 by address, with their versions and deploy blocks. For any other pool, set `INDEXER_POOL_VERSION` (v0–v3; v3 adds the batch events) and `INDEXER_DEPLOY_BLOCK`. `INDEXER_ALLOWED_ORIGIN` sets the CORS origin (default `*`). Also `INDEXER_RPC_URL`, `INDEXER_PORT`, `INDEXER_DATA_DIR`, `INDEXER_CONFIRMATIONS` (8) and `INDEXER_POLL_MS`.
+**Config** (environment, `services/indexer/src/config.ts`). `INDEXER_POOL` picks the pool; the default is the wallet's pool (v3). The build knows v0–v3 by address, with their versions and deploy blocks. For any other pool, set `INDEXER_POOL_VERSION` (v0–v3; v3 adds the batch events) and `INDEXER_DEPLOY_BLOCK`. `INDEXER_ALLOWED_ORIGIN` sets the CORS origin (default `*`). Also `INDEXER_RPC_URL`, `INDEXER_PORT`, `INDEXER_DATA_DIR`, `INDEXER_CONFIRMATIONS` (8) and `INDEXER_POLL_MS`.
 
 **Docker.** `services/indexer/Dockerfile` (same pattern as the relayer's) runs as a non-root user and holds no secret. It writes its snapshot to `/data`. For Pool v2 the env file needs only `INDEXER_POOL=0xa6b1874d36aA7C0EED8D70191f3686839336aCEA` and `INDEXER_ALLOWED_ORIGIN=https://app.shorproof.dev`.
 
 **Deployed** (2026-12-11) at https://relay.shorproof.dev/indexer/ for Pool v2: try [`/info`](https://relay.shorproof.dev/indexer/info). `deploy/vps/deploy-indexer.sh <ssh-host>` builds the image, creates the env file on first run, and starts a read-only container with a 256 MB memory cap. nginx strips the `/indexer` prefix and allows 120 requests a minute per client (`deploy/vps/nginx-relay.conf`). The live wallet at https://app.shorproof.dev is built with `VITE_INDEXER_URL=https://relay.shorproof.dev/indexer`. A fresh wallet synced through it gets the same 10 leaves and 8 nullifiers as the chain, and the Pool's `isKnownRoot` accepts the root.
+
+**Pool v3 instance** (2026-12-13) at https://relay.shorproof.dev/indexer-v3/ ([`/info`](https://relay.shorproof.dev/indexer-v3/info)): `deploy/vps/deploy-indexer.sh <ssh-host> v3` runs a second container, `shorproof-indexer-v3` on 127.0.0.1:3313, with its own env file and volume; nginx shares the rate limit. It follows `OrderPlaced` and `BatchSettled` too. First sync: 8 leaves and 6 nullifiers. The e2e owner's view through it (three orders with their fills and the cancel, five unspent notes) is identical to a full chain scan. The live wallet is built with `VITE_INDEXER_URL="v3=https://relay.shorproof.dev/indexer-v3,v2=https://relay.shorproof.dev/indexer"`, so each pool syncs from its own indexer.
 
 **Wallet.** With `VITE_INDEXER_URL` set, `apps/web` does this on every sync:
 1. Takes every new leaf and the full nullifier list from the indexer. No RPC is asked about the wallet's own nullifiers.
@@ -203,7 +216,7 @@ The e2e script still checks each nullifier with its own `nullifierSpent` RPC cal
 ## What v1 does NOT do yet
 - **No private swaps on v1.** Shield, private send and withdraw only. Swaps are in Pool v2 (above).
 - **One relayer, and we run it.** It sees the sender's IP address (as does Cloudflare in front of it) and the withdrawal it submits, but not which deposit is being spent. With few users, timing and amounts can still link deposits to withdrawals.
-- **One indexer, and we run it.** If it is down or wrong, the wallet falls back to reading Pool events itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
+- **One indexer per pool, and we run them.** If it is down or wrong, the wallet falls back to reading Pool events itself. The indexer keeps a JSON snapshot; Postgres comes when the pool is busy enough to need it.
 - **Admin keys are secp256k1.** The owner and guardian are one testnet EOA. Hash-based admin signatures (`PQAuthorizer`) come later.
 - **The hatch only helps if it triggers first.** Once BN254 is broken, forged notes could be claimed against the hatch root, so the canaries and the guardian have to fire before that happens ([EMERGENCY.md](EMERGENCY.md)).
 - **A hatch claim publishes the claimant's spend key.** On v1 that key is per chain (legacy derivation). From v2 on, wallets derive keys per (chain, pool), so a claim exposes no key used anywhere else.

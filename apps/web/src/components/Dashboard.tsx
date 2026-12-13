@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { decodeRoute, minFeeFor, type RelayerInfo, shortAddress } from "@shorproof/sdk";
+import { decodeRoute, minFeeFor, type OwnedOrder, type RelayerInfo, shortAddress } from "@shorproof/sdk";
 import { type Address, erc20Abi, isAddress } from "viem";
-import { type AssetMeta, DEPLOYMENT, EXPLORER, INDEXER_URL, publicClient, SWAP_PAIRS } from "../lib/config";
+import { type AssetMeta, assetByAddress, DEPLOYMENT, EXPLORER, INDEXER_URL, ON_OTHER_POOL, POOL_CHOICES, publicClient, SWAP_PAIRS, switchPool } from "../lib/config";
 import type { Connected } from "../lib/evm";
 import { errorText, fmt, parseAmount, shortHex } from "../lib/format";
-import { NeedsMergeError, type PrivateWallet, type SubmitVia, type SwapQuote, type SyncState } from "../lib/privateWallet";
+import { batchClosesAt, NeedsMergeError, type PrivateWallet, type SubmitVia, type SwapQuote, type SyncState } from "../lib/privateWallet";
 import { prover } from "../prover/client";
 import { Button, Card, Field, Notice } from "./ui";
 
@@ -53,6 +53,14 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
     setActivity((a) => [{ label, hash, at: Date.now() }, ...a]);
     setState(wallet.state());
   };
+
+  // While an order waits for its batch, look for the settlement every 30 s.
+  const waiting = state.orders.some((o) => o.state === "open");
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => void wallet.sync().then(setState, () => undefined), 30_000);
+    return () => clearInterval(t);
+  }, [wallet, waiting]);
 
   const held = state.balances.filter((b) => b.total > 0n);
 
@@ -103,7 +111,9 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
             )}
             {proverInfo}
           </p>
+          <PoolLine />
         </Card>
+        {DEPLOYMENT.batch && state.orders.length > 0 && <OrdersCard wallet={wallet} orders={state.orders} onDone={done} />}
       </div>
 
       <div className="order-3 space-y-5 lg:order-none lg:col-start-1 lg:row-start-2">
@@ -124,6 +134,12 @@ export function Dashboard({ wallet, evm, onConnect }: { wallet: PrivateWallet; e
               <li>
                 Swaps trade on a public Uniswap pool, so the trade itself (pair, size, price) is visible. Which account made it
                 isn't: the relayer submits it and the output becomes a new private note.
+              </li>
+            )}
+            {DEPLOYMENT.batch && (
+              <li>
+                Batch orders hide more: the side, size and limit are sealed to the solver and never appear on-chain. Each batch
+                shows only its pair and totals, so a lone order's size shows through them; orders hide best in busy batches.
               </li>
             )}
             <li>The pool is small. Timing and amounts can still link a deposit to a withdrawal.</li>
@@ -324,6 +340,8 @@ function SwapPanel({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [needsMerge, setNeedsMerge] = useState(false);
+  const [mode, setMode] = useState<"now" | "batch">(DEPLOYMENT.batch ? "batch" : "now");
+  const batch = mode === "batch";
   const sellMeta = SELLABLE.find((a) => a.address === sell)!;
   const buyMeta = counterparts(sell).find((a) => a.address === buy) ?? counterparts(sell)[0]!;
   const amount = parseAmount(amountText, sellMeta.decimals);
@@ -331,6 +349,7 @@ function SwapPanel({
   const haveRelayer = relayer !== null && relayer !== "error";
   const fee = haveRelayer ? minFeeFor(relayer, sell) : 0n;
   const tooMuch = amount !== null && amount + fee > balance;
+  const solverOk = haveRelayer && !!relayer.solver?.pools.some((p) => p.toLowerCase() === DEPLOYMENT.pool.toLowerCase());
 
   // Keep the buy side valid when the sell side changes.
   useEffect(() => {
@@ -374,6 +393,18 @@ function SwapPanel({
     setNeedsMerge(false);
     try {
       const q = Date.now() - quote.at > QUOTE_TTL_MS ? await wallet.quote(quote.sell.address, quote.buy.address, quote.amountIn, quote.slippageBps) : quote;
+      if (batch) {
+        const { hash, order } = await wallet.placeOrder(q, (s) => setSteps((x) => [...x, s]));
+        setSteps((x) => [
+          ...x,
+          order
+            ? `Order placed. Its batch closes at ${clock(batchClosesAt(order))}; the solver settles it shortly after.`
+            : "Order placed. It shows under Your orders after the next sync.",
+        ]);
+        setAmountText("");
+        onDone(`Batch order: ${fmt(q.amountIn, q.sell.decimals)} ${q.sell.symbol} → ${q.buy.symbol}`, hash);
+        return;
+      }
       const { hash, amountOut } = await wallet.swap(q, (s) => setSteps((x) => [...x, s]));
       setSteps((x) => [...x, `Swapped. Received ${fmt(amountOut, q.buy.decimals)} ${q.buy.symbol} as a private note.`]);
       setAmountText("");
@@ -406,9 +437,25 @@ function SwapPanel({
 
   return (
     <div className="space-y-4">
+      {DEPLOYMENT.batch && (
+        <div role="radiogroup" aria-label="How to trade" className="flex gap-1 rounded-lg border border-rule bg-onyx p-1">
+          {(["batch", "now"] as const).map((m) => (
+            <button
+              key={m}
+              role="radio"
+              aria-checked={mode === m}
+              onClick={() => setMode(m)}
+              className={`flex-1 rounded-md px-3 py-1.5 text-sm transition-colors ${mode === m ? "bg-graphite text-bone" : "text-ash hover:text-bone"}`}
+            >
+              {m === "batch" ? "Batch order" : "Swap now"}
+            </button>
+          ))}
+        </div>
+      )}
       <p className="text-sm text-ash">
-        Trade one private balance for another. The swap runs on Uniswap v4 through the pool, submitted by the relayer, and what you
-        receive becomes a new note only you can open.
+        {batch
+          ? "Join the next batch auction. Your order's side, size and limit are sealed to the solver and never appear on-chain. Every order in a 10-minute batch fills at one price, and what you receive becomes a new note only you can open."
+          : "Trade one private balance for another. The swap runs on Uniswap v4 through the pool, submitted by the relayer, and what you receive becomes a new note only you can open."}
       </p>
       <Field
         label="You pay"
@@ -447,7 +494,7 @@ function SwapPanel({
       </Field>
 
       <fieldset className="space-y-1.5">
-        <legend className="label mb-1.5">Max slippage</legend>
+        <legend className="label mb-1.5">{batch ? "Limit below today's price" : "Max slippage"}</legend>
         <div className="flex gap-1 rounded-lg border border-rule bg-onyx p-1">
           {SLIPPAGES.map((b) => (
             <button
@@ -464,25 +511,35 @@ function SwapPanel({
 
       {quote && (
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="swap-terms">
-          <dt className="text-ash">Minimum received</dt>
+          <dt className="text-ash">{batch ? "Limit (least you accept)" : "Minimum received"}</dt>
           <dd className="text-right font-mono tabular">
             {fmt(quote.minOut, buyMeta.decimals)} {buyMeta.symbol}
           </dd>
-          <dt className="text-ash">Relayer fee</dt>
+          <dt className="text-ash">{batch ? "Solver fee" : "Relayer fee"}</dt>
           <dd className="text-right font-mono tabular">
             {fmt(quote.fee, sellMeta.decimals)} {sellMeta.symbol}
           </dd>
-          <dt className="text-ash">Route</dt>
-          <dd className="text-right text-ash">Uniswap v4 · {decodeRoute(quote.pair.route).fee / 10_000}% pool</dd>
+          {batch ? (
+            <>
+              <dt className="text-ash">Batch closes</dt>
+              <dd className="text-right text-ash">{clock(nextBatchClose())}, then settles at one price</dd>
+            </>
+          ) : (
+            <>
+              <dt className="text-ash">Route</dt>
+              <dd className="text-right text-ash">Uniswap v4 · {decodeRoute(quote.pair.route).fee / 10_000}% pool</dd>
+            </>
+          )}
         </dl>
       )}
-      {tooMuch && <Notice tone="warn">That's more than your private {sellMeta.symbol} balance after the relayer fee.</Notice>}
+      {tooMuch && <Notice tone="warn">That's more than your private {sellMeta.symbol} balance after the {batch ? "solver" : "relayer"} fee.</Notice>}
       {quoteErr && <Notice tone="error">No quote: {quoteErr}</Notice>}
-      {relayer === "error" && <Notice tone="error">The relayer isn't reachable right now, and swaps go through it.</Notice>}
-      {relayer === null && <Notice>Swaps are submitted by the relayer, and this build has none configured.</Notice>}
+      {relayer === "error" && <Notice tone="error">The relayer isn't reachable right now, and swaps and orders go through it.</Notice>}
+      {relayer === null && <Notice>Swaps and orders are submitted by the relayer, and this build has none configured.</Notice>}
+      {batch && haveRelayer && !solverOk && <Notice tone="error">The relayer doesn't run a batch solver for this pool right now. Use Swap now.</Notice>}
 
-      <Button busy={busy} disabled={!quote || tooMuch || !haveRelayer} onClick={go}>
-        Swap privately
+      <Button busy={busy} disabled={!quote || tooMuch || !haveRelayer || (batch && !solverOk)} onClick={go}>
+        {batch ? "Place sealed order" : "Swap privately"}
       </Button>
       {needsMerge && (
         <Button variant="ghost" busy={busy} onClick={merge}>
@@ -492,8 +549,10 @@ function SwapPanel({
       <Steps steps={steps} />
       {err && <Notice tone="error">{err}</Notice>}
       <p className="text-xs text-ash">
-        If the price moves past your limit before the swap lands, the pool refuses it and nothing is spent. Testnet pools are thin:
-        small sizes get the best prices.
+        {batch
+          ? "If the batch price doesn't reach your limit, the order is refunded and the solver keeps its fee. You can cancel an open order at any time; then the amount and the fee both come back."
+          : "If the price moves past your limit before the swap lands, the pool refuses it and nothing is spent."}{" "}
+        Testnet pools are thin: small sizes get the best prices.
       </p>
     </div>
   );
@@ -643,6 +702,109 @@ function SpendPanel({
       <Steps steps={steps} />
       {err && <Notice tone="error">{err}</Notice>}
     </div>
+  );
+}
+
+/** Local wall-clock time of a unix timestamp, e.g. "18:40". */
+const clock = (unixSeconds: number) => new Date(unixSeconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** When the batch an order placed now would join closes. */
+const nextBatchClose = () => (Math.floor(Date.now() / 1000 / 600) + 1) * 600;
+const assetOf = (field: bigint) => assetByAddress(`0x${field.toString(16).padStart(40, "0")}`);
+
+function PoolLine() {
+  const others = POOL_CHOICES.filter((v) => v !== DEPLOYMENT.version);
+  if (!others.length) return null;
+  return (
+    <p className="border-t border-rule pt-3 text-xs text-ash">
+      On Pool {DEPLOYMENT.version}
+      {ON_OTHER_POOL ? " (an earlier pool)" : ""}. Each pool has its own keys and notes.{" "}
+      {others.map((v) => (
+        <button key={v} className="text-bone underline underline-offset-4 hover:text-copper" onClick={() => switchPool(v)}>
+          {ON_OTHER_POOL ? `Back to Pool ${v}` : `Open Pool ${v} for older notes`}
+        </button>
+      ))}
+      <span className="block">Switching reloads the app; unlock again with the same password.</span>
+    </p>
+  );
+}
+
+const ORDER_STATE: Record<OwnedOrder["state"], string> = {
+  open: "Waiting for its batch",
+  filled: "Filled",
+  refunded: "Refunded: the price missed the limit",
+  cancelled: "Cancelled",
+};
+
+function OrdersCard({ wallet, orders, onDone }: { wallet: PrivateWallet; orders: OwnedOrder[]; onDone: (label: string, hash: string) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const id = (o: OwnedOrder) => `${o.batchKey.toString(16)}:${o.slot}`;
+
+  async function cancel(o: OwnedOrder) {
+    setBusy(id(o));
+    setErr(null);
+    setSteps([]);
+    try {
+      const h = await wallet.cancelOrder(o, (s) => setSteps((x) => [...x, s]));
+      setSteps((x) => [...x, "Cancelled. The amount and the fee are back in your private balance."]);
+      onDone("Cancelled a batch order", h);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const now = Date.now() / 1000;
+  return (
+    <Card className="mt-5 space-y-3">
+      <h2 className="label">Your orders</h2>
+      <ul className="divide-y divide-rule text-sm" data-testid="orders">
+        {[...orders].reverse().map((o) => {
+          const sell = assetOf(o.side ? o.tokenB : o.tokenA);
+          const buy = assetOf(o.side ? o.tokenA : o.tokenB);
+          const closes = batchClosesAt(o);
+          const out = o.output ? assetOf(o.output.note.asset) : undefined;
+          return (
+            <li key={id(o)} className="space-y-1 py-2.5">
+              <div className="flex items-baseline justify-between gap-3">
+                <span>
+                  {fmt(o.amountIn, sell?.decimals ?? 18)} {sell?.symbol ?? "?"} → {buy?.symbol ?? "?"}
+                </span>
+                <span className="font-mono text-xs text-ash">
+                  limit {fmt(o.minOut, buy?.decimals ?? 18)} {buy?.symbol ?? ""}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 text-xs text-ash">
+                <span>
+                  {o.state !== "open"
+                    ? ORDER_STATE[o.state]
+                    : now < closes
+                      ? `${ORDER_STATE.open}, closes ${clock(closes)}`
+                      : now < closes + 300
+                        ? "Batch closed, settling…"
+                        : "Not settled yet. Cancel to take it back"}
+                  {o.output && o.output.note.value > 0n && (
+                    <>
+                      {" "}
+                      · {o.state === "filled" ? "received" : "returned"} {fmt(o.output.note.value, out?.decimals ?? 18)} {out?.symbol ?? ""}
+                    </>
+                  )}
+                </span>
+                {o.state === "open" && (
+                  <Button variant="ghost" busy={busy === id(o)} disabled={busy !== null && busy !== id(o)} onClick={() => cancel(o)}>
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <Steps steps={steps} />
+      {err && <Notice tone="error">{err}</Notice>}
+    </Card>
   );
 }
 

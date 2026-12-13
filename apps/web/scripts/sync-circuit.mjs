@@ -24,13 +24,17 @@ if (!/^v\d+$/.test(pool ?? "")) {
   console.error("usage: sync-circuit.mjs <pool version, e.g. v2>");
   process.exit(1);
 }
-// Pool v1 proves only the joinsplit; v2 adds private swaps.
-const names = pool === "v1" || pool === "v0" ? ["joinsplit"] : ["joinsplit", "swap"];
-const verifierFile = { joinsplit: "JoinsplitVerifier", swap: "SwapVerifier" };
+// Pool v1 proves only the joinsplit; v2 adds private swaps; v3 batch orders (order) and their
+// cancels (batch, an unpriced settlement of one slot).
+const names = pool === "v1" || pool === "v0" ? ["joinsplit"] : pool === "v2" ? ["joinsplit", "swap"] : ["joinsplit", "swap", "order", "batch"];
+const verifierFile = { joinsplit: "JoinsplitVerifier", swap: "SwapVerifier", order: "OrderVerifier", batch: "BatchVerifier" };
+// A v3 build can also run on Pool v2: its joinsplit and swap verifiers have the same bytecode as
+// v2's (checked on chain 2026-12-13: equal code hashes), so the wallet can reach notes left there.
+const alsoServes = pool === "v3" ? ["v2"] : [];
 
 const out = join(HERE, "../public/circuits");
 mkdirSync(out, { recursive: true });
-const meta = { pool };
+const meta = { pool, ...(alsoServes.length ? { alsoServes } : {}) };
 for (const name of names) {
   const circuit = JSON.parse(readFileSync(join(ROOT, `circuits/target/${name}.json`), "utf8"));
   const verifierSha = readFileSync(join(ROOT, `contracts/src/verifiers/generated/${verifierFile[name]}.sol.sha256`), "utf8")

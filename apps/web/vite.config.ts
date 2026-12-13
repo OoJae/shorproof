@@ -63,10 +63,14 @@ export function contentSecurityPolicy(connect: string[]): string {
   ].join("; ");
 }
 
-// CSP sources are origins: the indexer usually sits on the relayer's host under /indexer/.
+/** VITE_INDEXER_URL is one URL or one per pool, "v3=https://…,v2=https://…" (src/lib/config.ts). */
+const indexerUrls = (raw: string | undefined): string[] =>
+  !raw?.trim() ? [] : /^v\d+=/.test(raw.trim()) ? raw.split(",").map((p) => p.slice(p.indexOf("=") + 1).trim()) : [raw.trim()];
+
+// CSP sources are origins: the indexers usually sit on the relayer's host under /indexer/.
 const previewConnect = [
   ...new Set(
-    [process.env.VITE_RPC_URL || "https://rpc.testnet.chain.robinhood.com", process.env.VITE_RELAYER_URL, process.env.VITE_INDEXER_URL]
+    [process.env.VITE_RPC_URL || "https://rpc.testnet.chain.robinhood.com", process.env.VITE_RELAYER_URL, ...indexerUrls(process.env.VITE_INDEXER_URL)]
       .filter((x): x is string => !!x)
       .map((x) => new URL(x).origin),
   ),
