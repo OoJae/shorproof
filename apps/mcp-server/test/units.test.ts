@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type OwnedNote, epochTicket, deriveKeys, poolAbi } from "@shorproof/sdk";
 import { formatAmount, parseAmount } from "../src/amounts";
-import { POOL_V2_TESTNET } from "@shorproof/chain";
+import { POOL_V2_TESTNET, POOL_V3_TESTNET } from "@shorproof/chain";
 import { autoApproveDailyLimit, feeWithinCap, loadConfig, parseDeployment, routeFor } from "../src/config";
 import { AutoApproveLedger } from "../src/ledger";
 import { orderId, swappedOut } from "../src/trader";
@@ -50,7 +50,7 @@ describe("config", () => {
     const c = loadConfig({});
     expect(c.mode).toBe("agent");
     expect(c.chainId).toBe(46630);
-    expect(c.pool).toBe("0xa6b1874d36aa7c0eed8d70191f3686839336acea");
+    expect(c.pool).toBe("0x438b4467f8f833673e868401a3792b98a429739e");
     expect(c.routes.map((r) => r.name).sort()).toEqual(["AMD/AMZN", "NFLX/PLTR"]);
     expect(routeFor(c, c.routes[0]!.tokens[1], c.routes[0]!.tokens[0])).toBe(c.routes[0]);
   });
@@ -60,7 +60,8 @@ describe("config", () => {
     expect(c.autoApproveUpTo.AMD).toBe(2n * 10n ** 16n);
   });
   it("refuses unknown settings, bad URLs, unlisted assets and wild slippage", () => {
-    expect(() => loadConfig({ pool: "0x00" })).toThrow(/unknown settings/);
+    expect(() => loadConfig({ pool: "0x00" })).toThrow(/pool must be one of v2, v3/); // never an arbitrary pool address
+    expect(() => loadConfig({ poolAddress: "0x00" })).toThrow(/unknown settings/);
     expect(() => loadConfig({ mode: "god" })).toThrow(/mode/);
     expect(() => loadConfig({ relayerUrl: "http://evil.example" })).toThrow(/https/);
     expect(() => loadConfig({ autoApproveUpTo: { DOGE: "1" } })).toThrow(/unlisted/);
@@ -217,8 +218,13 @@ describe("batch orders (Pool v3)", () => {
     batch: { hatch: "0x00000000000000000000000000000000000000b4" },
   };
 
-  it("the pinned testnet pool has no batch tools; a v3 deployment does", () => {
-    expect(loadConfig({}).batch).toBe(false);
+  it("defaults to Pool v3 with batch tools; \"pool\": \"v2\" reaches Pool v2, which has none", () => {
+    expect(loadConfig({})).toMatchObject({ pool: POOL_V3_TESTNET.pool.toLowerCase(), batch: true });
+    expect(loadConfig({ pool: "v2" })).toMatchObject({ pool: POOL_V2_TESTNET.pool.toLowerCase(), batch: false });
+    expect(() => loadConfig({ pool: "v1" })).toThrow(/pool must be one of v2, v3/);
+  });
+
+  it("a deployment override sets the pool and its batch tools", () => {
     const d = parseDeployment(JSON.stringify(v3));
     expect(d.batch?.hatch).toBe(v3.batch.hatch);
     const c = loadConfig({}, d);

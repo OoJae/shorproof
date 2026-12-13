@@ -29,7 +29,7 @@ describe("loadConfig", () => {
     expect(c.pool).toBe(CURRENT_TESTNET_POOL.pool.toLowerCase());
     expect(c.poolVersion).toBe(CURRENT_TESTNET_POOL.version);
     expect(c.deployBlock).toBe(CURRENT_TESTNET_POOL.deployBlock);
-    expect(c.batch).toBe(false);
+    expect(c.batch).toBe(CURRENT_TESTNET_POOL.version === "v3");
     expect(c).toMatchObject({ port: 8788, allowedOrigin: "*", dataDir: "/data-default", confirmations: 8n, logChunk: 25_000n });
   });
 

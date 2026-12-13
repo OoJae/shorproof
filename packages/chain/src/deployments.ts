@@ -70,7 +70,24 @@ export const POOL_V2_TESTNET: PoolDeployment = {
 };
 
 /**
- * The testnet pool apps should use. v2 since 2026-12-09, after its routes went live and the swap
- * e2e passed through the public relayer (docs/TESTNET.md). Switching it also switches web wallet keys.
+ * Pool v3 (BatchPool) on Robinhood Chain testnet (2026-12-11): v2 plus sealed-size batch auctions
+ * on the same routes (order and batch circuits, BatchHatch). Routes applied 2026-12-13; its
+ * joinsplit and swap verifiers have the same bytecode as v2's. Details:
+ * deployments/testnet-pool-v3.json and docs/BATCH.md.
  */
-export const CURRENT_TESTNET_POOL = POOL_V2_TESTNET;
+export const POOL_V3_TESTNET: PoolDeployment = {
+  version: "v3",
+  chainId: 46630,
+  pool: "0x438b4467F8f833673e868401a3792b98A429739E",
+  deployBlock: 163_821_086n,
+  assets: TESTNET_STOCKS,
+  swap: POOL_V2_TESTNET.swap,
+  batch: { hatch: "0x6CF0f744Df0dfB3515DEFe16a48e0A74cb47EDBf" },
+};
+
+/**
+ * The testnet pool apps should use. v3 since 2026-12-13, after its routes went live and a batch
+ * settled end to end through the public relayer (docs/TESTNET.md); v2 before that. Switching it
+ * also switches wallet keys: each pool has its own (docs/WEB.md).
+ */
+export const CURRENT_TESTNET_POOL = POOL_V3_TESTNET;

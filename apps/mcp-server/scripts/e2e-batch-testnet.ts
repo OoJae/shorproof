@@ -2,16 +2,14 @@
  * Batch auctions end to end on Robinhood Chain TESTNET, through the public relayer and its solver:
  *
  *   1. shield 0.3 AMD and 0.3 AMZN to a fresh owner phrase, from the testnet deployer (.env)
- *   2. with the MCP server's Trader (the code behind place_order / cancel_order / list_orders),
- *      pinned to Pool v3 from deployments/testnet-pool-v3.json:
+ *   2. with the MCP server's Trader (the code behind place_order / cancel_order / list_orders)
+ *      on Pool v3, the server's default pool:
  *      a. place 0.15 AMD -> AMZN (above the auto-approve size: the approval callback is asked)
  *      b. place 0.1 AMZN -> AMD and 0.1 AMD -> AMZN
  *      c. cancel the 0.1 AMD order: amount and fee come back
  *      d. wait for the real 10-minute window to close; the public solver settles the batch
  *   3. check both remaining orders filled at one price and the private balances add up
  *
- * The MCP server itself stays pinned to Pool v2 (and refuses a deployment file off localhost), so
- * this script builds the Trader with an explicit Pool v3 deployment instead.
  *
  *   E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/mcp-server e2e:batch:testnet
  *
@@ -25,7 +23,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, createWalletClient, erc20Abi, hexToBytes, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { POOL_V2_TESTNET, type PoolDeployment, robinhoodTestnet } from "@shorproof/chain";
+import { POOL_V3_TESTNET, robinhoodTestnet } from "@shorproof/chain";
 import {
   accountFromEntropy,
   assetField,
@@ -55,9 +53,8 @@ const OUT = process.env.E2E_OUT_DIR ?? join(tmpdir(), "shorproof-e2e-batch-testn
 mkdirSync(OUT, { recursive: true, mode: 0o700 });
 process.env.SHORPROOF_CRS_DIR ??= join(ROOT, "apps/web/public/crs");
 
-const V3 = JSON.parse(readFileSync(join(ROOT, "deployments/testnet-pool-v3.json"), "utf8"));
-const POOL = (V3.pool as string).toLowerCase() as Hex;
-const deployment: PoolDeployment = { ...POOL_V2_TESTNET, pool: POOL, deployBlock: BigInt(V3.deployBlock), batch: { hatch: V3.contracts.hatch } };
+const deployment = POOL_V3_TESTNET;
+const POOL = deployment.pool.toLowerCase() as Hex;
 const AMD = "0x71178bac73cbeb415514eb542a8995b82669778d" as Hex;
 const AMZN = "0x5884ad2f920c162cfbbacc88c9c51aa75ec09e02" as Hex;
 const WINDOW = 600;
@@ -74,7 +71,7 @@ const save = () => writeFileSync(join(OUT, "result.json"), JSON.stringify(log, (
 
 const pub = createPublicClient({ chain: robinhoodTestnet, transport: http(RPC) });
 must((await pub.getChainId()) === robinhoodTestnet.id, "RPC is Robinhood Chain testnet");
-must(await pub.readContract({ address: POOL, abi: poolAbi, functionName: "routeAllowed", args: [keccak256(POOL_V2_TESTNET.swap!.routes[0]!)] }), "AMZN/AMD route is allowed on Pool v3");
+must(await pub.readContract({ address: POOL, abi: poolAbi, functionName: "routeAllowed", args: [keccak256(deployment.swap!.routes[0]!)] }), "AMZN/AMD route is allowed on Pool v3");
 const nowSec = Math.floor(Date.now() / 1000);
 if (86_400 - (nowSec % 86_400) < 30 * 60) throw new Error("within 30 minutes of UTC midnight: proofs are bound to the day, run it later");
 const info = (await (await fetch(`${RELAYER}/info`)).json()) as { relayer: string; solver?: { pools: string[] } };

@@ -1,6 +1,6 @@
 # MCP server: private trading for AI agents
 
-`apps/mcp-server` (`shorproof-mcp`) is an MCP server that lets an AI client such as Claude Code or Claude Desktop trade privately in Shorproof Pool v2 on Robinhood Chain **testnet**:
+`apps/mcp-server` (`shorproof-mcp`) is an MCP server that lets an AI client such as Claude Code or Claude Desktop trade privately in Shorproof Pool v3 on Robinhood Chain **testnet**:
 
 - It makes the proof on your machine (about 0.5 s).
 - A relayer submits the transaction, so none of your addresses appear on-chain.
@@ -8,7 +8,7 @@
 
 It runs on testnet only, with test tokens. There is no mainnet setting.
 
-> **Status (2026-12-07):** Pool v2's swap routes go live after their 2-day timelock, at 2026-12-09 14:11 UTC. Until then, testnet swaps are refused at simulation. The full flow has been run against an anvil fork of testnet with the routes switched on (see [Testing](#testing)).
+> **Status (2026-12-13):** the server uses Pool v3 by default: private swaps plus batch orders. A batch was placed, cancelled and settled through these tools on testnet via the public relayer on 2026-12-13 ([TESTNET.md](TESTNET.md#pool-v3-sealed-size-batch-auctions-deployed-2026-12-11-live-2026-12-13)). Earlier versions used Pool v2. Each pool has its own keys, so notes from Pool v2 are reached with `"pool": "v2"` (below).
 
 ## Tools
 
@@ -22,7 +22,7 @@ It runs on testnet only, with test tokens. There is no mainnet setting.
 | `list_orders` | read | Pool v3 only. This key's batch orders: open, filled (with the amount received), refunded or cancelled |
 | `cancel_order` | write | Pool v3 only. Cancels an open order; the amount and the solver fee come back |
 
-The three order tools appear only when the deployment has batch auctions ([BATCH.md](BATCH.md)). Pool v3 isn't on testnet yet, so the pinned build shows the first four. See [Batch orders](#batch-orders-pool-v3).
+The three order tools appear only when the pool has batch auctions ([BATCH.md](BATCH.md)): on Pool v3, the default, all seven show; with `"pool": "v2"`, the first four. See [Batch orders](#batch-orders-pool-v3).
 
 There is deliberately **no tool that sends, withdraws, unshields, or funds or revokes an agent**. Through this server, an AI client can only swap between the pool's listed tokens. Value never leaves the pool. Funding and revoking agents are commands for the person at the terminal (below).
 
@@ -142,7 +142,8 @@ Use the repo's own `tsx` (as above), not `npx tsx` from another directory, which
   "autoApproveUpTo": { "AMD": "0.02" },
   "autoApproveDailyUpTo": { "AMD": "0.1" },
   "maxSlippageBps": 100,
-  "maxFeeBps": 100
+  "maxFeeBps": 100,
+  "pool": "v3"
 }
 ```
 
@@ -154,8 +155,9 @@ Use the repo's own `tsx` (as above), not `npx tsx` from another directory, which
 | `autoApproveDailyUpTo` | 5 × `autoApproveUpTo` (agent: unlimited) | Past this total of auto-approved sells in any 24 hours, every sell asks. Recorded in `auto-approved.json` next to the config file, so a restart doesn't reset it |
 | `maxSlippageBps` | 100 | The most a caller may ask for; the hard ceiling is 1000. Default per swap: 50 |
 | `maxFeeBps` | 100 (1%) | The largest relayer fee accepted, as a share of what the swap, order, funding or revoke moves; the hard ceiling is 1000. A relayer asking more is refused before anything is proved |
+| `pool` | `v3` | `v3` (swaps and batch orders) or `v2` (swaps only). Nothing else, never an address. Keys are per pool: the same recovery phrase derives different keys in each, the keychain holds one entry per pool, and agent credentials work in one pool only. Moving to v3: run `import-owner` again with the same phrase, then issue new agent credentials. Set `v2` to reach notes left there |
 
-`SHORPROOF_MCP_DEPLOYMENT` (env only) names a deployment JSON to use instead of the pinned Pool v2, such as a Pool v3 deployed on a fork. It is refused unless `rpcUrl` is localhost, and the chain id must still be testnet's.
+`SHORPROOF_MCP_DEPLOYMENT` (env only) names a deployment JSON to use instead of the `pool` setting, such as a pool deployed on a fork. It is refused unless `rpcUrl` is localhost, and the chain id must still be testnet's.
 
 **Where keys live:**
 - macOS Keychain: service `dev.shorproof.mcp`, via `security`, with the value passed on stdin rather than argv.

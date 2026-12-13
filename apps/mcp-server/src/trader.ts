@@ -382,7 +382,7 @@ export class Trader {
   // ---------------------------------------------------------------- batch orders (Pool v3)
 
   private requireBatch(): void {
-    if (!this.config.batch) throw new UserFacingError("this pool has no batch auctions (Pool v3 isn't deployed on testnet yet)");
+    if (!this.config.batch) throw new UserFacingError("this pool has no batch auctions (they are on Pool v3; set \"pool\": \"v3\" in the config)");
   }
 
   private orderView(o: OwnedOrder): OrderView {

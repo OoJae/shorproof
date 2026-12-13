@@ -9,17 +9,19 @@
  *   "autoApproveUpTo": { "AMD": "0.02" },     // sells above this need a human "yes" in the client
  *   "autoApproveDailyUpTo": { "AMD": "0.1" }, // and so does anything past this total per 24 hours
  *   "maxSlippageBps": 100,
- *   "maxFeeBps": 100                          // refuse a relayer fee above this share of the amount
+ *   "maxFeeBps": 100,                         // refuse a relayer fee above this share of the amount
+ *   "pool": "v3"                              // "v3" (default) or "v2", to reach notes left on Pool v2
  * }
  *
- * The pool is pinned to Pool v2 on Robinhood Chain testnet. There is no mainnet setting. For tests
- * against a local fork only, $SHORPROOF_MCP_DEPLOYMENT may name a deployment JSON (e.g. a Pool v3
- * deployed on the fork); it is refused unless the RPC is on localhost.
+ * The pool is one of Shorproof's testnet pools: Pool v3 (swaps and batch orders) unless "pool"
+ * says "v2". Each pool has its own keys. There is no mainnet setting. For tests against a local
+ * fork only, $SHORPROOF_MCP_DEPLOYMENT may name a deployment JSON (e.g. a pool deployed on the
+ * fork); it is refused unless the RPC is on localhost.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { type PoolDeployment, POOL_V2_TESTNET, robinhoodTestnet } from "@shorproof/chain";
+import { CURRENT_TESTNET_POOL, type PoolDeployment, POOL_V2_TESTNET, POOL_V3_TESTNET, robinhoodTestnet } from "@shorproof/chain";
 import { decodeRoute, type Hex } from "@shorproof/sdk";
 import { parseAmount } from "./amounts";
 
@@ -115,18 +117,23 @@ export function parseDeployment(text: string): PoolDeployment {
   };
 }
 
+/** The testnet pools a config can pick with "pool". Both have swaps; v3 also has batch orders. */
+const TESTNET_POOLS: Record<string, PoolDeployment> = { v2: POOL_V2_TESTNET, v3: POOL_V3_TESTNET };
+
 export function loadConfig(raw?: unknown, deploymentOverride?: PoolDeployment): ServerConfig {
   const file = configPath();
   const j = (raw ?? (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {})) as Record<string, unknown>;
-  const allowed = ["mode", "relayerUrl", "rpcUrl", "autoApproveUpTo", "autoApproveDailyUpTo", "maxSlippageBps", "maxFeeBps"];
+  const allowed = ["mode", "relayerUrl", "rpcUrl", "autoApproveUpTo", "autoApproveDailyUpTo", "maxSlippageBps", "maxFeeBps", "pool"];
   const unknownKeys = Object.keys(j).filter((k) => !allowed.includes(k));
   if (unknownKeys.length) throw new Error(`${file}: unknown settings ${unknownKeys.join(", ")}`);
 
   const mode = (j.mode ?? "agent") as Mode;
   if (mode !== "owner" && mode !== "agent") throw new Error(`${file}: mode must be "owner" or "agent"`);
 
+  const pinned = j.pool === undefined ? CURRENT_TESTNET_POOL : TESTNET_POOLS[String(j.pool)];
+  if (!pinned) throw new Error(`${file}: pool must be one of ${Object.keys(TESTNET_POOLS).join(", ")}`);
   const envDeployment = process.env.SHORPROOF_MCP_DEPLOYMENT;
-  const d = deploymentOverride ?? (envDeployment ? parseDeployment(readFileSync(envDeployment, "utf8")) : POOL_V2_TESTNET);
+  const d = deploymentOverride ?? (envDeployment ? parseDeployment(readFileSync(envDeployment, "utf8")) : pinned);
   if (d.chainId !== robinhoodTestnet.id) throw new Error("this build is testnet-only");
   const assets: Asset[] = d.assets.map((a) => ({ symbol: a.symbol, token: a.address.toLowerCase() as Hex, decimals: a.decimals }));
   const bySymbol = new Map(assets.map((a) => [a.symbol, a]));

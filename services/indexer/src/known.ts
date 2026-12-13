@@ -1,4 +1,4 @@
-import { POOL_V0_TESTNET, POOL_V1_TESTNET, POOL_V2_TESTNET } from "@shorproof/chain";
+import { POOL_V0_TESTNET, POOL_V1_TESTNET, POOL_V2_TESTNET, POOL_V3_TESTNET } from "@shorproof/chain";
 
 /**
  * Which events a pool emits. v0–v2: Shielded, Transacted, Swapped (v0 and v1 never emit Swapped).
@@ -20,14 +20,5 @@ const fromChain = (d: { version: string; pool: string; deployBlock: bigint }): K
   deployBlock: d.deployBlock,
 });
 
-/**
- * Testnet pools this build knows, so INDEXER_POOL alone is enough for them. v0–v2 come from
- * packages/chain. Pool v3 isn't in packages/chain until its routes are live; its record is
- * deployments/testnet-pool-v3.json, and a test keeps this entry in step with it.
- */
-export const KNOWN_POOLS: readonly KnownPool[] = [
-  fromChain(POOL_V0_TESTNET),
-  fromChain(POOL_V1_TESTNET),
-  fromChain(POOL_V2_TESTNET),
-  { version: "v3", pool: "0x438b4467f8f833673e868401a3792b98a429739e", deployBlock: 163_821_086n },
-];
+/** Testnet pools this build knows (from packages/chain), so INDEXER_POOL alone is enough for them. */
+export const KNOWN_POOLS: readonly KnownPool[] = [POOL_V0_TESTNET, POOL_V1_TESTNET, POOL_V2_TESTNET, POOL_V3_TESTNET].map(fromChain);
