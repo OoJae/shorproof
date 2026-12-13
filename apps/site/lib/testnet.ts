@@ -2,7 +2,11 @@
 export const EXPLORER = "https://explorer.testnet.chain.robinhood.com";
 
 export const CONTRACTS: { name: string; address: string }[] = [
-  { name: "Pool v2 (private swaps, current)", address: "0xa6b1874d36aA7C0EED8D70191f3686839336aCEA" },
+  { name: "Pool v3 (sealed batch auctions, current)", address: "0x438b4467F8f833673e868401a3792b98A429739E" },
+  { name: "Order verifier (ZK UltraHonk)", address: "0x6Ac42521013d07e72087940122393A46dAb59a9e" },
+  { name: "Batch verifier (ZK UltraHonk)", address: "0x41Abd0b9Aa6d829e9c5072f8802C12364fBCb990" },
+  { name: "Batch hatch (exit for open orders)", address: "0x6CF0f744Df0dfB3515DEFe16a48e0A74cb47EDBf" },
+  { name: "Pool v2 (private swaps)", address: "0xa6b1874d36aA7C0EED8D70191f3686839336aCEA" },
   { name: "Swap verifier (ZK UltraHonk)", address: "0xBcD4C05A2c932Bb6db5Afc3D23F15Df2365Dc762" },
   { name: "Uniswap v4 swap adapter", address: "0x006c722c92afEEA4551f5dcBE41B1c5679eb898D" },
   { name: "Pool v1 (emergency layer)", address: "0x1c100B54143dAEEEc01D9EEe193f52883B09a2ad" },
@@ -15,10 +19,93 @@ export const CONTRACTS: { name: string; address: string }[] = [
   { name: "Relayer for earlier local runs", address: "0x047747aC2b18D5Cf15Bf19aeFcE5FBAa9918030a" },
 ];
 
-export type TestnetTx = { run: "swap" | "relayer" | "wallet"; label: string; step: string; hash: string; gas?: string; sender: string; note: string };
+export type TestnetTx = {
+  run: "batch" | "batch-wallet" | "swap" | "relayer" | "wallet";
+  label: string;
+  step: string;
+  hash: string;
+  gas?: string;
+  sender: string;
+  note: string;
+};
 
-/** "swap" ran on Pool v2 (2026-12-09); "relayer" and "wallet" on Pool v1. Pool v0 runs are in docs/TESTNET.md. */
+/**
+ * "batch" and "batch-wallet" ran on Pool v3 (2026-12-13); "swap" on Pool v2 (2026-12-09);
+ * "relayer" and "wallet" on Pool v1. Pool v0 runs are in docs/TESTNET.md.
+ */
 export const TESTNET_TXS: TestnetTx[] = [
+  {
+    run: "batch",
+    label: "Shield 0.3 AMD",
+    step: "Shield 0.3 AMD (test) into Pool v3",
+    hash: "0x2e65bbf2ef22c930f61f3d3613eda2f9e530a4541c157cb583986cc5aafad183",
+    gas: "984,611",
+    sender: "Depositor",
+    note: "A public deposit, like any shield. 0.3 AMZN went in the same way.",
+  },
+  {
+    run: "batch",
+    label: "Order 1",
+    step: "Sealed order: 0.15 AMD for AMZN",
+    hash: "0xa32a712c852f9a88222f113bac76897dfe6a31e978b1431d7b03ed9e19fb7e28",
+    gas: "4,574,158",
+    sender: "Relayer",
+    note: "The chain sees the pair, the 10-minute window and a commitment. Side, size and limit (at least 0.129574 AMZN) are sealed to the solver with X-Wing. Proved in 275 ms on a laptop.",
+  },
+  {
+    run: "batch",
+    label: "Order 2",
+    step: "Sealed order: 0.1 AMZN for AMD, the opposite side",
+    hash: "0x6cc4ac49917962ae06d327e6ad1b05ece08d7d11ae4a8d86eaa06bac854af8b4",
+    gas: "4,619,692",
+    sender: "Relayer",
+    note: "Same pair, same window. From the outside it looks like the first order.",
+  },
+  {
+    run: "batch",
+    label: "Order 3",
+    step: "Sealed order: 0.1 AMD for AMZN",
+    hash: "0x611aeae62a439ef39a2f7fc6c7a7ad1246373c6a8b0a71db1f7acc32c404c436",
+    gas: "4,557,180",
+    sender: "Relayer",
+    note: "Placed to be cancelled in the next step.",
+  },
+  {
+    run: "batch",
+    label: "Cancel",
+    step: "Cancel order 3",
+    hash: "0x87c2a922278151f2cd551f44f5542152ff68ef7dcb736e9cea7b18f3b9186c59",
+    gas: "4,554,032",
+    sender: "Relayer",
+    note: "The 0.1 AMD and its 0.001 solver fee came back as a new private note. A second cancel was refused.",
+  },
+  {
+    run: "batch",
+    label: "Settlement",
+    step: "The public solver settles the batch at 0.912660 AMZN per AMD",
+    hash: "0xe8a196345b5e5db9e88868263f4bd93cb218aa85ed07ab87bfdab95d1f8b7218",
+    gas: "4,871,711",
+    sender: "Relayer",
+    note: "One proof for the whole batch. 0.15 AMD became 0.136899 AMZN and 0.1 AMZN became 0.109570 AMD: one price, both above their limits, and the balances add up to the wei.",
+  },
+  {
+    run: "batch-wallet",
+    label: "Wallet order",
+    step: "Sealed order from the browser wallet: 0.01 AMD for AMZN",
+    hash: "0x523e1483677e86f89324258fbff9f3a70a4451d6f5606d57a120d5d1da32e588",
+    gas: "4,574,138",
+    sender: "Relayer",
+    note: "Placed from the Swap tab's Batch order. The order proof took 0.37 s in the browser.",
+  },
+  {
+    run: "batch-wallet",
+    label: "Wallet cancel",
+    step: "Cancelled from Your orders",
+    hash: "0x4f4c5efc8a42c1af3054ff4115868b4356e7637f8a863d3e976a6f811e025bd7",
+    gas: "4,549,758",
+    sender: "Relayer",
+    note: "The cancel proof took 0.27 s in the browser; 0.011 AMD came back.",
+  },
   {
     run: "swap",
     label: "Shield 0.2 AMD",

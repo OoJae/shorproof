@@ -15,6 +15,7 @@ const figures = [
 
 const notYet = [
   "Private swaps run on two test routes (AMZN/AMD and PLTR/NFLX) through Uniswap v4 pools we deployed ourselves, because the testnet has no official one. Each pool holds about two shares a side, so prices move a lot.",
+  "A batch hides each order's size only among other orders. When an order is alone on its side, the batch totals reveal its size, so orders hide best in busy windows. There is one solver, and we run it: it reads every order's terms (never whose) and could skip one, which the owner can then cancel for free.",
   "There is one relayer, and we run it. It sees your IP address and the withdrawal it submits, but not which deposit it spends. With few users, timing and amounts can still link deposits to withdrawals. That improves as the pool grows.",
   "The emergency layer (deposit caps, withdrawal rate limits, a time-limited guardian pause, the Shor Bounty canaries and the exit hatch) is live but unaudited, and on testnet a single key is both owner and guardian.",
   "The stock-token issuer can pause, blocklist or burn tokens, including tokens held by the pool.",
@@ -63,7 +64,7 @@ export default function Testnet() {
     <>
       <PageHero kicker="Building in public · Chain 46630" lines={["Live on", <em key="t">Robinhood Chain testnet.</em>]} art="hero-testnet">
         <p>
-          Real test stock tokens, shielded, swapped and spent with real zero-knowledge proofs. Every transaction is below. Check
+          Real test stock tokens, shielded, swapped, traded in sealed batch auctions and spent with real zero-knowledge proofs. Every transaction is below. Check
           them yourself, or try it in the{" "}
           <a className="link text-bone hover:text-copper" href="https://app.shorproof.dev">
             testnet wallet
@@ -101,6 +102,16 @@ export default function Testnet() {
           </ul>
         </section>
 
+        <Run
+          title="Sealed batch auctions"
+          intro="Pool v3, 13 December 2026. Three orders in one 10-minute batch, one of them cancelled, then the public solver settled the batch at one price. Orders hide their side, size and limit; only the solver can open them, and it never learns whose they are. Every order, the cancel and the settlement went through relay.shorproof.dev."
+          txs={TESTNET_TXS.filter((t) => t.run === "batch")}
+        />
+        <Run
+          title="Batch orders in the wallet"
+          intro="Pool v3, the same day, from the browser wallet: place a sealed order, then cancel it. Both proofs were made in the browser."
+          txs={TESTNET_TXS.filter((t) => t.run === "batch-wallet")}
+        />
         <Run
           title="Private swaps and an AI agent"
           intro="Pool v2, 9 December 2026. Shield test AMD, swap part of it for AMZN privately, give an AI agent a budget under a policy, let it trade, then take the rest back. Every step after the deposit was submitted by relay.shorproof.dev with a proof made on a laptop."
