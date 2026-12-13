@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e:fork": "tsx scripts/e2e-fork.ts",
-    "e2e:batch": "tsx scripts/e2e-batch.ts"
+    "e2e:batch": "tsx scripts/e2e-batch.ts",
+    "e2e:batch:testnet": "tsx scripts/e2e-batch-testnet.ts"
   },
   "dependencies": {
     "@aztec/bb.js": "5.3.0",

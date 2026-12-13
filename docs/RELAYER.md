@@ -64,7 +64,7 @@ Fund the printed address with testnet ETH. `deploy/vps/deploy-relayer.sh` does a
 
 ### In front of it
 
-Serve it over HTTPS with a rate limit. `deploy/vps/nginx-relay.conf` is ours: access logs off, 6 spends a minute per client and 60 `/info` or `/health` reads. It forwards only `/relay`, `/swap`, `/info` and `/health` (and `/indexer/`); add `/order` and `/cancel` if you turn the solver on. Keep access logs off: nginx logs every client's IP by default.
+Serve it over HTTPS with a rate limit. `deploy/vps/nginx-relay.conf` is ours: access logs off, 6 spends a minute per client and 60 `/info` or `/health` reads. It forwards `/relay`, `/swap`, `/order`, `/cancel`, `/info` and `/health` (and `/indexer/`); leave out `/order` and `/cancel` if your solver is off. Keep access logs off: nginx logs every client's IP by default.
 
 ## Settings
 

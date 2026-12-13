@@ -1,6 +1,6 @@
 # Sealed-size batch auctions (Pool v3)
 
-Status: built and tested (circuits, contracts, SDK solver, real-proof fixtures). **Deployed on testnet 2026-12-11; its routes open after 2026-12-13 14:32 UTC** (see "Status" below). Unaudited.
+Status: built and tested (circuits, contracts, SDK solver, real-proof fixtures). **Live on testnet since 2026-12-13:** routes applied, the public relayer runs the solver, and a batch settled end to end (see "Status" below). Unaudited.
 
 A private swap (SWAP.md) hides who traded, but its size and direction are public, like every AMM trade. A batch order hides those as well:
 - the trader commits to a side, size, limit and fee, and escrows the input in the Pool;
@@ -342,4 +342,12 @@ The script starts its own anvil fork of testnet, so it is never stale, and its o
 
 ## Status
 - **Indexer.** `services/indexer` serves order and settlement leaves for v3 pools in the SDK's wire format (`OrderLeafWire`, `SettleLeafWire`), with the same mapping as `syncFromChain(..., { batch: true })` (TESTNET.md, indexer section). The deployed indexer serves Pool v2. A v3 instance starts when the v3 routes open.
-- **Pool v3 on testnet.** Deployed 2026-12-11 at `0x438b4467F8f833673e868401a3792b98A429739E` (deployments/testnet-pool-v3.json): 21 transactions, 38.1M gas. Its routes can be applied after 2026-12-13 14:32 UTC, so nothing trades before then. The relayer's solver and an end-to-end run on testnet follow.
+- **Pool v3 on testnet.** Deployed 2026-12-11 at `0x438b4467F8f833673e868401a3792b98A429739E` (deployments/testnet-pool-v3.json): 21 transactions, 38.1M gas. Routes were applied on 2026-12-13, after the 2-day delay.
+- **Public solver.** From 2026-12-13, the relayer at https://relay.shorproof.dev (0.3.0) runs the solver for Pool v3. Its X-Wing key is in `/info`, and `/order` and `/cancel` are forwarded. The container keeps sealed orders and the CRS in a volume, with 512 MB of memory.
+- **End to end on testnet (2026-12-13), through the public relayer** ([TESTNET.md](TESTNET.md), Pool v3):
+  - three orders, one of them cancelled;
+  - batch `db2a771dd036` settled by the public solver at 0.912660 AMZN per AMD ([0xe8a19634…](https://explorer.testnet.chain.robinhood.com/tx/0xe8a196345b5e5db9e88868263f4bd93cb218aa85ed07ab87bfdab95d1f8b7218), 4,871,711 gas);
+  - 0.15 AMD → 0.136899 AMZN and 0.1 AMZN → 0.109570 AMD, both above their limits;
+  - the private balances add up to the wei;
+  - order gas 4.56–4.62M, the cancel 4.55M, the same as on the fork.
+  - Script: `pnpm --filter @shorproof/mcp-server e2e:batch:testnet`.

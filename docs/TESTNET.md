@@ -4,6 +4,40 @@ Explorer: `https://explorer.testnet.chain.robinhood.com`. Deployer/owner `0x1fdA
 
 **Verifying source on an explorer:** every contract listed here was compiled with `SPDX-License-Identifier: UNLICENSED` headers. The repo moved to Apache-2.0 headers afterwards, and that changes the metadata hash at the end of the compiled bytecode. To verify a deployed contract, use the sources from commit `9c4a33d` or earlier.
 
+## Pool v3 (sealed-size batch auctions), deployed 2026-12-11, live 2026-12-13
+v2 plus batch orders: an order hides its side, size, limit and fee, and a solver settles each 10-minute batch at one price with one proof. Spec: [BATCH.md](BATCH.md). Machine-readable record: `deployments/testnet-pool-v3.json`. It shares Pool v2's Uniswap v4 pools and quoter.
+
+| Contract | Address |
+|---|---|
+| **Pool v3 (BatchPool)** | `0x438b4467F8f833673e868401a3792b98A429739E` (deploy block 163,821,086) |
+| BatchHatch | `0x6CF0f744Df0dfB3515DEFe16a48e0A74cb47EDBf` |
+| OrderVerifier | `0x6Ac42521013d07e72087940122393A46dAb59a9e` |
+| BatchVerifier | `0x41Abd0b9Aa6d829e9c5072f8802C12364fBCb990` |
+
+- **Routes:** AMZN/AMD and PLTR/NFLX, applied 2026-12-13 after the 2-day delay: AMZN/AMD [0x4a9a43f3…](https://explorer.testnet.chain.robinhood.com/tx/0x4a9a43f32758de017b19750d6d0c4ed8826e8069e92fbe2e7e2ef0f0418a997e), PLTR/NFLX [0xad31876a…](https://explorer.testnet.chain.robinhood.com/tx/0xad31876a6f373b9834f090edc212aa74e99dbd953ce386c2ce357cab2e168a56).
+- **Relayer and solver:** from 2026-12-13, https://relay.shorproof.dev runs 0.3.0. It serves v1 (its default pool), v2 and v3, and runs the batch solver for v3. The solver's X-Wing key is in `/info`, and nginx forwards `/order` and `/cancel`. The wallet stays on v2.
+
+### End-to-end on v3: a batch through the public relayer (2026-12-13)
+A fresh owner key placed two opposite orders and one more, cancelled that third order, and let the public solver settle the batch. Every proof was made on a laptop, and every order and the cancel went through the public relayer.
+
+| Step | Tx | Gas | Notes |
+|---|---|---|---|
+| Shield 0.3 AMD (deployer) | [0x2e65bbf2…](https://explorer.testnet.chain.robinhood.com/tx/0x2e65bbf2ef22c930f61f3d3613eda2f9e530a4541c157cb583986cc5aafad183) | 984,611 | |
+| Shield 0.3 AMZN (deployer) | [0xe7c20a77…](https://explorer.testnet.chain.robinhood.com/tx/0xe7c20a7788d200d24c9313ec59e7eb7c7d2db6bf78860cb59607906751d6b1d2) | 991,290 | |
+| Order 0.15 AMD → AMZN | [0xa32a712c…](https://explorer.testnet.chain.robinhood.com/tx/0xa32a712c852f9a88222f113bac76897dfe6a31e978b1431d7b03ed9e19fb7e28) | 4,574,158 | limit 0.129574 AMZN; proved in 275 ms |
+| Order 0.1 AMZN → AMD | [0x6cc4ac49…](https://explorer.testnet.chain.robinhood.com/tx/0x6cc4ac49917962ae06d327e6ad1b05ece08d7d11ae4a8d86eaa06bac854af8b4) | 4,619,692 | limit 0.101033 AMD |
+| Order 0.1 AMD → AMZN | [0x611aeae6…](https://explorer.testnet.chain.robinhood.com/tx/0x611aeae62a439ef39a2f7fc6c7a7ad1246373c6a8b0a71db1f7acc32c404c436) | 4,557,180 | cancelled below |
+| Cancel the 0.1 AMD order | [0x87c2a922…](https://explorer.testnet.chain.robinhood.com/tx/0x87c2a922278151f2cd551f44f5542152ff68ef7dcb736e9cea7b18f3b9186c59) | 4,554,032 | 0.1 AMD and its 0.001 fee came back; a second cancel was refused. Proved in 317 ms |
+| **Settlement by the public solver** | [0xe8a19634…](https://explorer.testnet.chain.robinhood.com/tx/0xe8a196345b5e5db9e88868263f4bd93cb218aa85ed07ab87bfdab95d1f8b7218) | 4,871,711 | batch `db2a771dd036` cleared at **0.912660 AMZN per AMD** |
+
+- **Fills:** 0.15 AMD → 0.136898952020604908 AMZN and 0.1 AMZN → 0.109569867253200908 AMD. Both are above their limits and at one price: each side's rate is the other's inverse, to the last digit.
+- **Balances:** the owner's private balance ends at 0.258569867253200908 AMD and 0.335898952020604908 AMZN, exactly 0.3 minus each order and its 0.001 solver fee, plus the fill.
+- **How it ran:** `E2E_RELAYER_URL=https://relay.shorproof.dev pnpm --filter @shorproof/mcp-server e2e:batch:testnet` drives the MCP server's own Trader pinned to Pool v3 (the MCP server itself stays on v2). The scripted run stopped twice on its own checks, and both are fixed in the script.
+  1. The RPC confirmed the AMZN shield before its logs were readable, so the first balance check missed that note.
+  2. The script expected one approval prompt, but approval counts amount plus fee, so the 0.1 orders (0.101 with the fee) were over its 0.1 limit too.
+
+  The cancel and the settlement were finished on the same orders with the same Trader code.
+
 ## Pool v2 (current for the wallet, private swaps), deployed 2026-12-07
 v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapAdapter`, route allowlist, agent policy notes with epoch tickets, and per-pool keys. Spec: [SWAP.md](SWAP.md). Machine-readable record: `deployments/testnet-pool-v2.json`.
 
@@ -21,7 +55,7 @@ v1 plus private swaps through Uniswap v4: swap circuit and verifier, `UniV4SwapA
 
 - **Routes:** AMZN/AMD and PLTR/NFLX v4 pools (0.3% fee, full range, about 2 shares per side). Applied on 2026-12-09 after the 2-day delay: AMZN/AMD [0x9b4250ef…](https://explorer.testnet.chain.robinhood.com/tx/0x9b4250ef6f532d5e6302e57eed0d948110f771ae00a7c9156d78fe37d0b961e0), PLTR/NFLX [0x7d89f3f0…](https://explorer.testnet.chain.robinhood.com/tx/0x7d89f3f045f5eda965b94f6e5e672ecc2ebf30e3f383ecebed880a4ed17c0b65) (51,372 gas each).
 - **Deploy:** 30 transactions, 0.00036 testnet ETH, first tx `0x416035639180a467f8204fcb07e4a338abb8818d40873b68f0f71837b29804c9`. Script `contracts/script/DeployPoolV2.s.sol`; broadcast log in `contracts/broadcast/`.
-- **Relayer:** https://relay.shorproof.dev (0.2.0) serves v1 by default and v2 when a request names it. Its nginx site forwarded only `/relay` until 2026-12-09, so the first swap attempt got a 404 from nginx (after shielding 0.2 AMD, [0xfc2b630f…](https://explorer.testnet.chain.robinhood.com/tx/0xfc2b630f89f65995a5cc3c5356b7d543e462d10bf2c28bf56bb35701908e5ef2)). `/swap` is forwarded now, under the same 6-a-minute limit.
+- **Relayer:** https://relay.shorproof.dev (0.2.0 until 2026-12-13, then 0.3.0) serves v1 by default and v2 (and, since 2026-12-13, v3) when a request names it. Its nginx site forwarded only `/relay` until 2026-12-09, so the first swap attempt got a 404 from nginx (after shielding 0.2 AMD, [0xfc2b630f…](https://explorer.testnet.chain.robinhood.com/tx/0xfc2b630f89f65995a5cc3c5356b7d543e462d10bf2c28bf56bb35701908e5ef2)). `/swap` is forwarded now, under the same 6-a-minute limit.
 - **Wallet:** switched to v2 on 2026-12-09, after the run below. Wallet keys are per pool, so v1 notes stay on v1.
 
 ### End-to-end on v2: private swaps and an agent (2026-12-09)
