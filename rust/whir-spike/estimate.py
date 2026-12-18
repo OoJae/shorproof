@@ -2,7 +2,10 @@
 
 Own model, written from the soundness formulas in the WHIR reference implementation
 (src/decoding.rs, src/whir/params/security.rs; ProveKit whitepaper §6.4) - not their code.
-Johnson regime, 'stepping' rate schedule (inverse rate grows by k-1 bits per round).
+Johnson regime, 'stepping' rate schedule (inverse rate grows by k-1 bits per round; RateSchedule::Stepping
+in the reference). Calibrated 2026-12-18 against a measured reference run (BN254 Fr, keccak, 2^17, rate 1/2,
+k=4, 100 bits, pow 20, adaptive schedule): same per-round query counts (187/87/56/33), and the byte model
+fed that run's round layout gives 224,002 bytes vs 223,949 measured.
 Merkle openings are deduplicated multiproofs (expected size by Monte Carlo).
 """
 import math, random, json, sys, itertools
@@ -74,16 +77,15 @@ def estimate(n, r0, k, lam, pow_bits, k0=None, final_max=None):
         hashes += t * 1 + sib            # leaf hashes + path hashes (roughly)
         fieldops += t * (1 << fold) * 3
         size = nxt; r = r_next; fold = k
-    # basecase: final sumcheck over remaining vars, send final poly in clear, final queries on last oracle
-    d_code = size - fold + r if size >= fold else size + r
+    # basecase (as in the reference layout): the remaining 2^size vector is sent in the clear; the last
+    # oracle encodes it with interleaving 1 at the current rate, and t single-element openings tie them together.
+    d_code = size + r
     b = johnson_query_bits(r)
-    t = math.ceil(need / b)
-    t = min(t, 1 << max(d_code, 0))
-    fold_last = min(fold, size)
-    sib = multiproof_siblings(max(d_code, 0), t)
-    final_coeffs = 1 << (size - fold_last)
-    bytes_ = B * (t * (1 << fold_last) + sib + fold_last * 3 + final_coeffs) + 8
-    rounds.append(dict(final=True, size=size, r=r, fold=fold_last, queries=t, leaves_log2=d_code, siblings=round(sib,1), final_coeffs=final_coeffs, bytes=round(bytes_)))
+    t = min(math.ceil(need / b), 1 << d_code)
+    sib = multiproof_siblings(d_code, t)
+    final_coeffs = 1 << size
+    bytes_ = B * (t + sib + size * 3 + final_coeffs) + 8
+    rounds.append(dict(final=True, size=size, r=r, queries=t, leaves_log2=d_code, siblings=round(sib,1), final_coeffs=final_coeffs, bytes=round(bytes_)))
     total += bytes_
     hashes += t + sib
     return dict(n=n, r0=r0, k=k, k0=k0, lam=lam, pow=pow_bits, bytes=round(total), kib=round(total/1024, 1),
