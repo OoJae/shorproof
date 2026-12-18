@@ -5,7 +5,9 @@ Own model, written from the soundness formulas in the WHIR reference implementat
 Johnson regime, 'stepping' rate schedule (inverse rate grows by k-1 bits per round; RateSchedule::Stepping
 in the reference). Calibrated 2026-12-18 against a measured reference run (BN254 Fr, keccak, 2^17, rate 1/2,
 k=4, 100 bits, pow 20, adaptive schedule): same per-round query counts (187/87/56/33), and the byte model
-fed that run's round layout gives 224,002 bytes vs 223,949 measured.
+fed that run's round layout gives 224,002 bytes vs 223,949 measured. Second run at the recommended shape
+(2^17, rate 1/64, k=3, 128 bits, pow up to 24, stepping): same queries (36/27/22/18/16) and round layout;
+77.8 KiB (~79.7 KB) measured vs 80,586 bytes modelled, so the model runs ~1.2% high there.
 Merkle openings are deduplicated multiproofs (expected size by Monte Carlo).
 """
 import math, random, json, sys, itertools

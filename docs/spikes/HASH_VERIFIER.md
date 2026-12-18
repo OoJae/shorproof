@@ -82,7 +82,7 @@ So a full 100-bit verifier for joinsplit-sized circuits should land around 3–4
 
 ## Next steps
 
-1. **Smaller proofs: WHIR.** Run the same harness with WHIR as the commitment scheme (multilinear, Spartan-friendly, fewer queries per bit). The goal is 128 classical bits in under 90 KB on our circuit sizes. *Estimated in [WHIR.md](WHIR.md) (2026-12-18): the commitment opening alone fits (80.6 KB at 128 bits), but a full verifier is about 114 KB, so 128 bits needs the two-transaction path.*
+1. **Smaller proofs: WHIR.** Run the same harness with WHIR as the commitment scheme (multilinear, Spartan-friendly, fewer queries per bit). The goal is 128 classical bits in under 90 KB on our circuit sizes. *Measured and estimated in [WHIR.md](WHIR.md) (2026-12-18): the commitment opening alone fits (79.7 KB measured at 128 bits, against FRI's 111.5 KB), but a full verifier is estimated at about 113 KB, so 128 bits needs the two-transaction path.*
 2. **Arithmetization.** Choose Spartan over the R1CS that Noir emits, or an AIR, and measure browser proving time and memory for joinsplit, swap and order.
 3. **Two-transaction fallback.** If 128 bits doesn't fit, the first transaction checks the commitments and Fiat–Shamir and stores a 32-byte transcript hash. The second verifies the queries against it. Expected overhead: about 21,000 + 50,000 gas plus storage, and a two-step relayer flow.
 4. **Stylus.** Still paused on both networks (rechecked 2026-12-11), so the verifier stays in Solidity. Stylus wouldn't change the calldata floor anyway.
