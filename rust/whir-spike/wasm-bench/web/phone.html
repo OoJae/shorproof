@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WHIR phone benchmark</title>
+<style>
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 24px 20px; color-scheme: light dark; }
+  button { font: inherit; font-weight: 600; width: 100%; padding: 16px; border-radius: 12px; border: 0; background: #1f6feb; color: #fff; }
+  button:disabled { opacity: .5; }
+  #status { font-weight: 600; margin: 18px 0 8px; }
+  #log { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+</style>
+<h1>WHIR phone benchmark</h1>
+<p>Keep this page open and the screen on until it says “Finished”.</p>
+<button id="go" disabled>Start</button>
+<p id="status"></p>
+<div id="log"></div>
+<script type="module">
+// Every proof runs in a fresh worker, so each memory figure is that proof's peak, and the page reloads after each
+// one: iOS killed the tab partway through a run of back-to-back proofs on a single page. Progress is kept in localStorage, so
+// the run continues by itself after a reload or a crash, and the proof that crashed is recorded as failed. Each
+// event is posted to serve.py as it happens.
+// plan=threads:n,bits,pow,rate,fold;...  threads 0 = single-threaded build. Threaded entries need a cross-origin-
+// isolated page, so HTTPS; they are skipped otherwise. Over plain http, the iPhone tested also ran WebAssembly about 27x slower.
+const q = new URLSearchParams(location.search);
+const seeds = +(q.get('seeds') || 5);
+const plan = (q.get('plan') || '0:17,128,20,5,3;2:17,128,20,5,3;4:17,128,20,5,3;6:17,128,20,5,3;4:17,128,20,4,3')
+  .split(';').map(e => { const [t, c] = e.split(':'); return { threads: +t, cfg: c.split(',').map(Number) }; })
+  .filter(e => !e.threads || self.crossOriginIsolated);
+// One round of every shape per input, starting one shape later each round, so heat affects the shapes evenly.
+const runs = Array.from({ length: seeds }, (_, i) => plan.map((_, k) => ({ ...plan[(i + k) % plan.length], seed: i + 1 }))).flat();
+const MAX_PAGES = 16384; // 1 GB of shared memory at most
+const LIMIT_MS = 180000; // per proof
+const SLOW_MS = 4000; // the 2^12 check takes well under a second when WebAssembly is compiled
+const PAUSE_MS = 2000; // between proofs
+const KEY = 'whir-bench', PLAN = JSON.stringify(runs);
+const save = (st) => localStorage.setItem(KEY, JSON.stringify({ ...st, at: Date.now() }));
+const saved = () => { try { const st = JSON.parse(localStorage.getItem(KEY)); return st && st.plan === PLAN && Date.now() - st.at < 600000 ? st : null; } catch { return null; } };
+let state = saved();
+const session = state ? state.session : Math.random().toString(36).slice(2, 8);
+const $ = (id) => document.getElementById(id);
+const post = (body) => fetch('/results', { method: 'POST', body: JSON.stringify({ session, ...body }) }).catch(() => {});
+let hidden = false;
+document.addEventListener('visibilitychange', () => { if (document.hidden) hidden = true; });
+
+// Download each build once, before the run, so a slow connection can't fail a proof partway through.
+const wasm = {};
+async function download(dir, label) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const res = await fetch(`./${dir}/whir_wasm_bench_bg.wasm`);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const size = +res.headers.get('X-File-Size'), reader = res.body.getReader(), parts = [];
+      for (let got = 0; ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value); got += value.length;
+        $('status').textContent = `Downloading the benchmark (${label}): ${Math.round(100 * got / size)}%`;
+      }
+      const bytes = await new Blob(parts).arrayBuffer();
+      if (bytes.byteLength !== size) throw new Error('incomplete download');
+      wasm[dir] = bytes;
+      return;
+    } catch (e) { $('status').textContent = `Download failed (${e.message}), trying again…`; }
+  }
+  throw new Error('The download failed 5 times. Reload the page to try again.');
+}
+const dirOf = (threads) => threads ? 'pkg-mt' : 'pkg';
+async function load() {
+  try {
+    const dirs = [...new Set(['pkg', ...plan.map(e => dirOf(e.threads))])];
+    for (const [i, d] of dirs.entries()) await download(d, `${i + 1} of ${dirs.length}`);
+    if (state) return resume();
+    $('status').textContent = 'Ready. Tap Start.';
+    $('go').disabled = false;
+  } catch (e) { $('status').textContent = e.message; }
+}
+
+const one = ({ cfg, seed, threads }) => new Promise((resolve) => {
+  let out = { type: 'error', msg: 'worker ended without a result' };
+  const w = new Worker('./worker.js', { type: 'module' });
+  const timer = setTimeout(() => { out = { type: 'error', msg: `no result after ${LIMIT_MS / 1000} s` }; end(); }, LIMIT_MS);
+  const end = () => { clearTimeout(timer); w.terminate(); resolve(out); };
+  w.onmessage = ({ data }) => { if (data.type === 'run') out = data; else { if (data.type === 'error') out = data; end(); } };
+  w.onerror = (e) => { out = { type: 'error', msg: e.message || 'worker failed to load' }; end(); };
+  w.postMessage({ cfg, reps: 1, threads, firstSeed: seed, wasm: wasm[dirOf(threads)], maxPages: MAX_PAGES });
+});
+
+const finish = async (msg, failed) => {
+  localStorage.removeItem(KEY);
+  await post({ type: 'done', failed, msg });
+  $('status').textContent = msg;
+  $('go').disabled = false;
+};
+const name = (run) => `rate 1/${2 ** run.cfg[3]}, ${run.threads || 1} thread${run.threads > 1 ? 's' : ''}, input ${run.seed}`;
+async function resume() {
+  $('log').textContent = state.log;
+  if (state.running) {
+    const run = runs[state.i];
+    await post({ type: 'error', i: state.i, ...run, msg: 'the page was reloaded or killed during this proof' });
+    state = { ...state, i: state.i + 1, running: false, failed: state.failed + 1, log: state.log + `${name(run)}: FAILED, the page restarted\n` };
+    save(state);
+  }
+  return next();
+}
+async function next() {
+  $('log').textContent = state.log;
+  const { i, failed } = state;
+  if (i >= runs.length) return finish(failed ? `Finished, ${failed} failed. You can close this page.` : 'Finished. You can close this page.', failed);
+  const run = runs[i];
+  $('status').textContent = `Proof ${i + 1} of ${runs.length}… The page reloads after each one.`;
+  await new Promise(r => setTimeout(r, PAUSE_MS));
+  await post({ type: 'start', i, ...run });
+  save({ ...state, running: true });
+  hidden = document.hidden;
+  const d = await one(run);
+  const ok = d.type === 'run';
+  state = { ...state, i: i + 1, running: false, failed: failed + (ok ? 0 : 1),
+    log: state.log + `${name(run)}: ${ok ? `${(d.r.prove_ms / 1000).toFixed(2)} s, ${d.r.wasm_memory_mb} MB` : `FAILED ${d.msg}`}\n` };
+  save(state);
+  await post(ok ? { type: 'run', i, r: { ...d.r, hidden } } : { type: 'error', i, ...run, msg: d.msg });
+  location.reload();
+}
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  await post({ type: 'env', ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: self.crossOriginIsolated, total: runs.length });
+  $('status').textContent = 'Quick check…';
+  const check = await one({ cfg: [12, 100, 10, 2, 3], seed: 1, threads: 0 });
+  await post({ type: 'check', ...(check.r ? { prove_ms: check.r.prove_ms, verify_ms: check.r.verify_ms } : { msg: check.msg }) });
+  if (!check.r || check.r.prove_ms > SLOW_MS) return finish('Stopped: this browser is running the benchmark in a slow mode. You can close this page.', 0);
+  state = { session, plan: PLAN, i: 0, running: false, failed: 0, log: '' };
+  save(state);
+  return next();
+};
+load();
+</script>
+</html>

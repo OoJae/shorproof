@@ -50,9 +50,22 @@ python3 serve.py web 8765
 python3 summarize.py results/browser-chrome.jsonl
 ```
 
+### On a phone
+
+`web/phone.html` is a page for phones: it downloads the module once, runs a quick check, then runs one proof per page load and continues by itself if the browser kills the tab. `serve.py` saves the results as they arrive.
+
+```bash
+python3 serve.py web 8765 127.0.0.1 results/phone-events.jsonl
+# Put an HTTPS address in front of it, for example: cloudflared tunnel --url http://127.0.0.1:8765
+# and open https://<address>/phone.html on the phone. That address is public while the tunnel runs.
+```
+
+HTTPS is required: threads need it, and over plain http the iPhone tested ran WebAssembly about 27 times slower.
+
 `wasm_memory_mb` is the WebAssembly linear memory after each run. Linear memory never shrinks, so on a worker's first run it is that proof's peak.
 
 The raw results in `results/` were measured on an Apple M5 (10 cores, 16 GB) with Chrome 159, on 2026-12-18:
 - `native-st*.jsonl` and `browser-chrome.jsonl`, `browser-chrome-rates.jsonl`: the single-threaded builds.
 - `browser-chrome-mt.jsonl` and `native-mt.jsonl`: the threaded builds, with other apps closed. Every shape ran twice, the second time in reverse order (`pass`), so each has 10 samples.
+- `browser-iphone.jsonl` and `browser-iphone-failures.jsonl`: an iPhone 17 Pro Max over HTTPS, 2026-12-19. `run` 1 was back to back on one page, `run` 2 reloaded the page after every proof. `browser-iphone-http.jsonl` is the same phone over plain http: correct proofs, but its times are not representative.
 - `native-st-digest.jsonl`: single-threaded proof digests, the reference for the threaded runs. Use its digests, not its times: other apps were running.
