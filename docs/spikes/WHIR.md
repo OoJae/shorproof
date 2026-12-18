@@ -1,0 +1,104 @@
+# Spike: WHIR as the hash-based commitment (2026-12-18)
+
+The FRI spike ([HASH_VERIFIER.md](HASH_VERIFIER.md)) found two things:
+- verifying a hash-based proof on Robinhood Chain costs about what today's BN254 verifier costs;
+- a 128-bit FRI proof doesn't fit in one transaction (111–122 KB against a ~94 KB limit).
+
+This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128 bits into one transaction, and which arithmetization a mainnet verifier should use.
+
+**Status: estimated, not yet measured.** The numbers below come from a size model (`rust/whir-spike/estimate.py`), not from WHIR proofs. The model is checked against the FRI spike's measured proofs (see "How far to trust the model"). The next step is running the reference WHIR implementation for measured sizes.
+
+## Short answer
+
+- **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the estimate is **60.8 KB at 100 bits and 81.5 KB at 128 bits**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28% smaller.
+- **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **115 KB (about 4.6M gas)**. That's over the limit at rates a browser prover can handle.
+- **Recommendation:** a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment. At 128 bits, verify in **two transactions**. A one-transaction verify only works up to about 100 bits (87 KB, about 3.5M gas). Don't use the Spartan/R1CS route as it stands (see "Arithmetization").
+- **The field stays BN254's scalar field.** Our note commitments are Poseidon2 over that field, so moving to a small field (Goldilocks, BabyBear) would mean a new pool and new notes. The WHIR reference implementation supports this field directly.
+
+## What was estimated
+
+WHIR commits to a vector (a multilinear polynomial) with Reed–Solomon codewords and Merkle trees, like FRI. Each round folds the polynomial by 2^k, which brings the code rate down and cuts the queries the next round needs. FRI's query count stays flat from layer to layer; WHIR's falls round by round. That's where the savings come from.
+
+The model follows the soundness rules in the reference implementation (the ProveKit whitepaper bounds, §6.4):
+- **Decoding regime.** Johnson (proven). A query at rate ρ gives −log2(1.05·√ρ) bits, so about log2(1/ρ)/2. That's the same accounting the FRI spike used, so the two compare fairly.
+- **Round structure.** Each round has k sumcheck steps (3 field elements each) and out-of-domain samples, which come to 1 here because the field is large. It opens t queries, each one a leaf of 2^k field elements with a deduplicated Merkle multiproof. A new oracle is committed with the inverse rate up by k−1 bits (the "stepping" schedule). Grinding of up to the stated bits lowers the query count.
+- **Final round.** The last polynomial is sent in the clear, plus the final queries.
+- **Encoding.** Every field element and hash is 32 bytes (BN254 Fr, keccak).
+- **Gas.** 21,000 + 40 × proof bytes, the calldata floor the FRI spike measured. The floor binds whenever execution costs less than 24 gas per proof byte. The FRI verifier's execution came to about 1.6M–2.5M gas on 75–93 KB proofs, below that line. WHIR's verifier makes fewer queries, so the same should hold. That's an assumption until a Solidity verifier is measured.
+
+## Results (estimates)
+
+Our circuits are all in the 2^14 size class: joinsplit 14,446 gates, swap 16,046, order 16,326, batch 13,935. With about 8 witness columns, the committed witness is about 2^17 elements; 2^18 leaves headroom.
+
+**Commitment opening only**, at the smallest size found with rate 1/16–1/64, folding 3–5 and grinding 16–24 bits:
+
+| Witness | Classical bits | Best shape | Proof | Est. gas | One tx? |
+|---|---|---|---|---|---|
+| 2^17 | 100 | rate 1/64, k=3, grind 24 | 60.8 KB | 2.45M | yes |
+| 2^17 | 128 | rate 1/64, k=3, grind 24 | 81.5 KB | 3.28M | yes |
+| 2^18 | 100 | rate 1/64, k=4, grind 24 | 66.9 KB | 2.70M | yes |
+| 2^18 | 128 | rate 1/64, k=4, grind 24 | 88.5 KB | 3.56M | yes, barely |
+
+**Against FRI on the same shape** (2^17, rate 1/64, grind 24):
+
+| | 100 bits | 128 bits |
+|---|---|---|
+| FRI, measured | 85.2 KB, 3.49M gas | 111.5 KB, 4.47M gas (doesn't fit) |
+| WHIR k=3, estimated | 60.8 KB, 2.45M gas | 81.5 KB, 3.28M gas |
+| WHIR k=4, estimated | 64.6 KB | 85.5 KB |
+
+Queries per round for WHIR at 128 bits, k=3: 36, 27, 22, 18, 16. FRI makes 36 queries in every layer.
+
+**Full verifier**, estimated as the commitment opening plus:
+- the constraint check: a zerocheck and a permutation/lookup sumcheck, about 14 rounds each, plus column evaluations, about 7 KB in all;
+- opening a second, fixed commitment to the circuit's selector columns (about 2^18 elements, committed once at setup) at the first round's query positions.
+
+| Witness | Classical bits | Proof | Est. gas | One tx? |
+|---|---|---|---|---|
+| 2^17 | 100 | 87.0 KB | 3.50M | yes |
+| 2^17 | 110 | 97.4 KB | 3.92M | no |
+| 2^17 | 128 | 114.6 KB | 4.61M | no |
+| 2^18 | 100 | 96.4 KB | 3.88M | no |
+| 2^18 | 128 | 127.5 KB | 5.12M | no |
+
+Rates below 1/64 shrink proofs further (1/256 gives 73.8 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here.
+
+## How far to trust the model
+
+- **Merkle openings, checked.** Run on the FRI spike's tree shapes and query counts, the multiproof model gives sibling counts within 1–2% of the measured proofs at every layer. Measured against modelled siblings at 100 bits: 456/454, 378/375, 306/298, 224/220, 152/142, 66/67. At 128 bits: 617/611, 497/502, 392/395, 289/287, 180/179, 76/78.
+- **Query counts, checked.** The same Johnson accounting gives FRI's measured 26 queries (100 bits) and 36 (128 bits).
+- **Not checked yet:**
+  - WHIR's exact round layout and adaptive rate schedule (the reference default may beat "stepping");
+  - how its joint opening of two commitments shares data;
+  - the real size of the constraint-check part;
+  - Solidity execution cost.
+
+  The selector-opening term is the roughest piece, and it is what decides one transaction or two.
+
+## Arithmetization
+
+- **Spartan over R1CS (the ProveKit route).** ProveKit compiles Noir to R1CS and proves with Spartan plus WHIR, so it would reuse our circuits most directly. But Spartan's verifier must evaluate the R1CS matrices at a random point. Done directly, that costs time linear in the matrices' nonzero entries: about 400k for a 2^17 system, so over 1M modular multiplications. That's far past the 32M-gas transaction limit, before even storing the matrices. ProveKit's on-chain path compresses the proof with a Groth16 wrapper, which is a BN254 pairing proof and exactly what we're replacing. Committing the matrices instead (Spark-style) makes the matrix check succinct, but adds several more opened commitments and memory-checking arguments, so proofs grow past the HyperPlonk estimate above.
+- **HyperPlonk-style multilinear constraints (recommended).** The circuit's gates become fixed selector columns, committed once at setup, plus witness columns committed per proof. A zerocheck sumcheck proves the gate constraints, and a permutation/lookup sumcheck proves the wiring. The verifier's work is logarithmic in circuit size, plus one batched WHIR opening of the witness and selector commitments at the sumcheck point. That's what the full-verifier rows above estimate. It maps closely onto the UltraHonk gate structure our circuits already compile to, but it needs our own backend from Noir's ACIR to this constraint system. No off-the-shelf Noir backend produces WHIR proofs with an EVM verifier.
+- **AIR over a small field (Plonky3 and similar).** This means rewriting every circuit, and moving off BN254's field changes every note commitment. Not worth it for us.
+
+## Two-transaction verification
+
+At 128 bits the proof is split in two:
+1. **First transaction.** Sends the commitments, sumcheck messages and out-of-domain answers. It replays Fiat–Shamir up to the query phase and stores one 32-byte hash of the transcript state.
+2. **Second transaction.** Sends the query openings. It checks them against that hash, finishes verification and runs the pool action.
+
+Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 + 45,000 gas (under 2% at 4.6M). The relayer also has to handle a two-step flow, where the pool action happens only in the second transaction and the first can be safely abandoned. Each half stays well under 94 KB.
+
+## Next steps
+
+1. **Measure.** Run the WHIR reference implementation (`Field256`, which is BN254's scalar field, with keccak) for 2^17 and 2^18 at 100 and 128 bits, and replace the estimates above.
+2. **Solidity WHIR verifier** for the commitment opening, measured with forge and on testnet as the FRI spike was, to confirm that execution stays under the calldata floor.
+3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
+4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
+5. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused). Neither changes the conclusions today.
+
+## Reproduce
+
+```bash
+python3 rust/whir-spike/estimate.py whir_estimates.json   # sweeps 2^16–2^20, 100/128 bits, rates 1/2–1/64, k = 3–6, grinding 16/20/24
+```
