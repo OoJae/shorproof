@@ -42,6 +42,18 @@ mod clock {
 
 pub use clock::now_ms;
 
+/// Browser builds with threads: `initThreadPool(n)` starts n Web Workers for rayon (call it once, after init).
+#[cfg(all(target_arch = "wasm32", feature = "parallel"))]
+pub use wasm_bindgen_rayon::init_thread_pool;
+
+/// Threads the prover can use: rayon's pool size in `parallel` builds, otherwise 1.
+pub fn threads() -> usize {
+    #[cfg(feature = "parallel")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    return 1;
+}
+
 /// Result of one run, all times in milliseconds.
 pub struct Run {
     pub num_variables: usize,
@@ -50,31 +62,44 @@ pub struct Run {
     pub rate: u32,
     pub fold: usize,
     pub seed: u64,
+    pub threads: usize,
     pub setup_ms: f64,
     pub commit_ms: f64,
     pub open_ms: f64,
     pub verify_ms: f64,
     pub proof_bytes: usize,
+    /// FNV-1a (64-bit) of the proof bytes, so builds can be checked to produce the same proof for a seed.
+    pub proof_digest: u64,
 }
 
 impl Run {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"num_variables\":{},\"bits\":{},\"pow\":{},\"rate\":{},\"fold\":{},\"seed\":{},\"setup_ms\":{:.1},\"commit_ms\":{:.1},\"open_ms\":{:.1},\"prove_ms\":{:.1},\"verify_ms\":{:.2},\"proof_bytes\":{}}}",
+            "{{\"num_variables\":{},\"bits\":{},\"pow\":{},\"rate\":{},\"fold\":{},\"seed\":{},\"threads\":{},\"setup_ms\":{:.1},\"commit_ms\":{:.1},\"open_ms\":{:.1},\"prove_ms\":{:.1},\"verify_ms\":{:.2},\"proof_bytes\":{},\"proof_digest\":\"{:016x}\"}}",
             self.num_variables,
             self.bits,
             self.pow,
             self.rate,
             self.fold,
             self.seed,
+            self.threads,
             self.setup_ms,
             self.commit_ms,
             self.open_ms,
             self.commit_ms + self.open_ms,
             self.verify_ms,
-            self.proof_bytes
+            self.proof_bytes,
+            self.proof_digest
         )
     }
+}
+
+fn fnv1a(parts: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in parts.iter().flat_map(|p| p.iter()) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 /// Commit to a 2^num_variables vector, open it at one point, verify. Stepping rate schedule, Johnson
@@ -120,6 +145,7 @@ pub fn run(num_variables: usize, bits: u32, pow: u32, rate: u32, fold: usize, se
 
     let proof = prover_state.proof();
     let proof_bytes = proof.narg_string.len() + proof.hints.len();
+    let proof_digest = fnv1a(&[&proof.narg_string[..], &proof.hints[..]]);
 
     let mut verifier_state = VerifierState::new_std(&ds, &proof);
     let commitment = params.receive_commitment(&mut verifier_state).expect("commitment");
@@ -136,11 +162,13 @@ pub fn run(num_variables: usize, bits: u32, pow: u32, rate: u32, fold: usize, se
         rate,
         fold,
         seed,
+        threads: threads(),
         setup_ms: t1 - t0,
         commit_ms: t2 - t1,
         open_ms: t3 - t2,
         verify_ms: t4 - t3,
         proof_bytes,
+        proof_digest,
     }
 }
 

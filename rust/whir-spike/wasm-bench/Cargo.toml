@@ -15,18 +15,24 @@ path = "src/main.rs"
 
 [dependencies]
 # The WHIR reference implementation, pinned to the commit measured natively in docs/spikes/WHIR.md.
-# Default features off: no rayon, so native and wasm runs are both single-threaded.
+# Default features off: no rayon, so the default native and wasm builds are both single-threaded.
 whir = { git = "https://github.com/WizardOfMenlo/whir", rev = "933192ec2f24bff41a6fd7712e367e98137c324a", default-features = false }
+# Multi-threaded builds only (feature `parallel`): reports the size of the thread pool.
+rayon = { version = "1.10", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Must match the installed wasm-bindgen CLI exactly.
 wasm-bindgen = "=0.2.129"
 # The transcript crate (spongefish) draws prover randomness through getrandom; in a browser that is crypto.getRandomValues.
 getrandom = { version = "0.4", features = ["wasm_js"] }
+# Multi-threaded WebAssembly only: runs rayon's pool on Web Workers sharing one memory. Needs a nightly
+# toolchain that rebuilds std with atomics (see README). `no-bundler`: the page loads the module directly.
+wasm-bindgen-rayon = { version = "1.3", features = ["no-bundler"], optional = true }
 
 [features]
-# Native only: turn rayon back on to compare with the multi-threaded reference runs.
-parallel = ["whir/parallel"]
+# Turn rayon on. Natively it uses every core (RAYON_NUM_THREADS to limit); in the browser the page sets the
+# thread count through initThreadPool.
+parallel = ["whir/parallel", "dep:rayon", "dep:wasm-bindgen-rayon"]
 
 [profile.release]
 opt-level = 3
