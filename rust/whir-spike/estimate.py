@@ -7,7 +7,9 @@ in the reference). Calibrated 2026-12-18 against a measured reference run (BN254
 k=4, 100 bits, pow 20, adaptive schedule): same per-round query counts (187/87/56/33), and the byte model
 fed that run's round layout gives 224,002 bytes vs 223,949 measured. Second run at the recommended shape
 (2^17, rate 1/64, k=3, 128 bits, pow up to 24, stepping): same queries (36/27/22/18/16) and round layout;
-77.8 KiB (~79.7 KB) measured vs 80,586 bytes modelled, so the model runs ~1.2% high there.
+77.8 KiB (~79.7 KB) measured vs 80,586 bytes modelled. Also measured at rate 1/64, stepping, pow up to 24:
+2^17/100 bits/k3 58.8 KiB vs 60,520 B (queries 26/20/16/13/11), 2^18/128 bits/k4 82.9 KiB vs 85,734 B
+(36/24/18/14). Queries match in every round; the model runs 0.5-1.2% high on size.
 Merkle openings are deduplicated multiproofs (expected size by Monte Carlo).
 """
 import math, random, json, sys, itertools

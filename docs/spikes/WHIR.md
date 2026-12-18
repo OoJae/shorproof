@@ -6,19 +6,19 @@ The FRI spike ([HASH_VERIFIER.md](HASH_VERIFIER.md)) found two things:
 
 This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128 bits into one transaction, and which arithmetization a mainnet verifier should use.
 
-**Status: a calibrated model, with two measured WHIR runs.** The tables come from a size model (`rust/whir-spike/estimate.py`). It is checked two ways (see "How far to trust the model"):
-- against the FRI spike's measured proofs;
-- against two measured runs of the WHIR reference implementation over BN254's scalar field with keccak:
+**Status: commitment sizes measured at three of the recommended shapes; the full-verifier figures are still a model.** The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
+- the FRI spike's measured proofs;
+- four measured runs of the WHIR reference implementation over BN254's scalar field with keccak:
   - one at rate 1/2, which the model reproduces to within 53 bytes;
-  - one at the recommended 128-bit shape (2^17, rate 1/64): **77.8 KiB (about 79.7 KB)** against the model's 80.6 KB.
+  - three at rate 1/64 (2^17 at 100 and 128 bits, and 2^18 at 128 bits). The model gives the same query count in every round, and sizes 0.5–1.2% above the measured ones.
 
-The other rows (100 bits, 2^18, k=4) are still estimates.
+Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the commitment opening.
 
 ## Short answer
 
-- **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the 128-bit proof **measured 79.7 KB (77.8 KiB, about 3.21M gas)**; the 100-bit estimate is 60.5 KB. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
+- **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the proof **measured 60.2 KB at 100 bits and 79.7 KB at 128 bits (about 2.43M and 3.21M gas)**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
 - **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **113 KB (about 4.5M gas)**. That's over the limit at rates a browser prover can handle.
-- **Recommendation:** a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment. At 128 bits, verify in **two transactions**. A one-transaction verify only works up to about 100 bits (86.7 KB, about 3.5M gas). Don't use the Spartan/R1CS route as it stands (see "Arithmetization").
+- **Recommendation:** a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment. At 128 bits, verify in **two transactions**. A one-transaction verify only works up to about 100 bits (about 86.4 KB, about 3.5M gas). Don't use the Spartan/R1CS route as it stands (see "Arithmetization").
 - **The field stays BN254's scalar field.** Our note commitments are Poseidon2 over that field, so moving to a small field (Goldilocks, BabyBear) would mean a new pool and new notes. The WHIR reference implementation supports this field directly.
 
 ## What was estimated
@@ -40,20 +40,22 @@ Our circuits are all in the 2^14 size class: joinsplit 14,446 gates, swap 16,046
 
 | Witness | Classical bits | Best shape | Proof | Est. gas | One tx? |
 |---|---|---|---|---|---|
-| 2^17 | 100 | rate 1/64, k=3, grind 24 | 60.5 KB | 2.44M | yes |
+| 2^17 | 100 | rate 1/64, k=3, grind 24 | **60.2 KB measured** (model 60.5 KB) | 2.43M | yes |
 | 2^17 | 128 | rate 1/64, k=3, grind 24 | **79.7 KB measured** (model 80.6 KB) | 3.21M | yes |
-| 2^18 | 100 | rate 1/64, k=4, grind 24 | 65.2 KB | 2.63M | yes |
-| 2^18 | 128 | rate 1/64, k=4, grind 24 | 85.7 KB | 3.45M | yes |
+| 2^18 | 100 | rate 1/64, k=4, grind 24 | 65.2 KB (model only) | 2.63M | yes |
+| 2^18 | 128 | rate 1/64, k=4, grind 24 | **84.9 KB measured** (model 85.7 KB) | 3.42M | yes |
+
+The reference prints sizes in KiB to one decimal (58.8, 77.8 and 82.9 KiB); the KB figures convert those, so they are good to about ±0.1 KB.
 
 **Against FRI on the same shape** (2^17, rate 1/64, grind 24):
 
 | | 100 bits | 128 bits |
 |---|---|---|
 | FRI, measured | 85.2 KB, 3.49M gas | 111.5 KB, 4.47M gas (doesn't fit) |
-| WHIR k=3 | 60.5 KB, 2.44M gas (estimated) | 79.7 KB, 3.21M gas (measured) |
+| WHIR k=3, measured | 60.2 KB, 2.43M gas | 79.7 KB, 3.21M gas |
 | WHIR k=4, estimated | 61.8 KB | 81.7 KB |
 
-Queries per round for WHIR at 128 bits, k=3: 36, 27, 22, 18, 16, the same in the model and the measured run. FRI makes 36 queries in every layer.
+Queries per round for WHIR k=3: 26, 20, 16, 13, 11 at 100 bits and 36, 27, 22, 18, 16 at 128 bits, the same in the model and the measured runs. FRI makes 26 and 36 queries in every layer.
 
 **Full verifier**, estimated as the commitment opening plus:
 - the constraint check: a zerocheck and a permutation/lookup sumcheck, about 14 rounds each, plus column evaluations, about 7 KB in all;
@@ -67,7 +69,7 @@ Queries per round for WHIR at 128 bits, k=3: 36, 27, 22, 18, 16, the same in the
 | 2^18 | 100 | 95.4 KB | 3.84M | no |
 | 2^18 | 128 | 125.9 KB | 5.06M | no |
 
-These rows use the modelled commitment size. At the one shape measured (2^17, 128 bits), the model ran about 0.9 KB high, so the 128-bit full verifier is nearer 112.8 KB. That's still over the limit.
+These rows use the modelled commitment size. At the measured shapes the model ran 0.3–0.9 KB high. Corrected, 2^17 is about 86.4 KB at 100 bits (fits) and 112.8 KB at 128 bits (doesn't), and 2^18 at 128 bits is about 125.1 KB. None of the one-tx answers change.
 
 Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here.
 
@@ -75,19 +77,24 @@ Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit comm
 
 - **Merkle openings, checked.** Run on the FRI spike's tree shapes and query counts, the multiproof model gives sibling counts within 1–2% of the measured proofs at every layer. Measured against modelled siblings at 100 bits: 456/454, 378/375, 306/298, 224/220, 152/142, 66/67. At 128 bits: 617/611, 497/502, 392/395, 289/287, 180/179, 76/78.
 - **Query counts, checked.** The same Johnson accounting gives FRI's measured 26 queries (100 bits) and 36 (128 bits).
-- **WHIR itself, checked once.** The reference implementation (`Field256`, which is BN254's scalar field, with keccak) was run at 2^17, rate 1/2, k=4, 100 bits, grinding 20, with its default adaptive rate schedule:
+- **WHIR at rate 1/2, checked.** The reference implementation (`Field256`, which is BN254's scalar field, with keccak) was run at 2^17, rate 1/2, k=4, 100 bits, grinding 20, with its default adaptive rate schedule:
   - It chose 187, 87, 56 and 33 queries per round. The model gives the same four numbers.
   - The proof was 223,949 bytes (218.7 KiB). Given that run's round layout, the model gives 224,002 bytes.
   - Proving took 0.27 s natively, verifying 1.2 ms, and the verifier computed 2.3k hashes.
   - The same shape under the stepping schedule models at 186 KB. At weight 0.5 the adaptive default trades proof size for less encoding work, so the tables use stepping (`RateSchedule::Stepping` in the reference).
-- **WHIR at the recommended shape, checked.** Same field and hash, at 2^17, rate 1/64, k=3, 128 bits, grinding up to 24, with the stepping schedule:
-  - It ran four folding rounds (inverse rate 2^6, 2^8, 2^10, 2^12) and a final round at 2^14 that sends 32 coefficients in the clear. That's the layout the model assumes.
-  - It chose 36, 27, 22, 18 and 16 queries. The model gives the same five numbers.
-  - The proof was 77.8 KiB, about 79.7 KB. The model gives 80,586 bytes, so it ran about 1.2% high here.
-  - It ground 22.5, 21.9, 19.6 and 21.3 bits in the four rounds: just enough for each round's whole number of queries, below the 24-bit cap.
-  - Natively, committing took 0.50 s and proving 1.1 s (1.6 s in all). Verifying took 0.72 ms, and the verifier computed 1.8k hashes.
+- **WHIR at the recommended shapes, checked.** Same field and hash, rate 1/64, grinding up to 24 bits, stepping schedule:
+
+  | Shape | Queries per round (measured = model) | Measured | Model | Commit + open (native) | Verify | Verifier hashes |
+  |---|---|---|---|---|---|---|
+  | 2^17, 100 bits, k=3 | 26, 20, 16, 13, 11 | 58.8 KiB (~60.2 KB) | 60,520 B (+0.5%) | 0.40 + 1.8 s | 0.57 ms | 1.4k |
+  | 2^17, 128 bits, k=3 | 36, 27, 22, 18, 16 | 77.8 KiB (~79.7 KB) | 80,586 B (+1.2%) | 0.50 + 1.1 s | 0.72 ms | 1.8k |
+  | 2^18, 128 bits, k=4 | 36, 24, 18, 14 | 82.9 KiB (~84.9 KB) | 85,734 B (+1.0%) | 0.69 + 2.8 s | 0.61 ms | 1.5k |
+
+  - The round layouts match the model's. At k=3: four folding rounds (inverse rate 2^6, 2^8, 2^10, 2^12), then a final round at 2^14 that sends 32 coefficients in the clear. At k=4 on 2^18: three rounds (2^6, 2^9, 2^12), then a final round at 2^15 with 64 coefficients.
+  - Grinding per round came in under the 24-bit cap: just enough for each round's whole number of queries (for example 22.5, 21.9, 19.6 and 21.3 bits at 2^17 and 128 bits).
+  - The 100-bit run took longer to open than the 128-bit run. It ground more: about 28M expected hashes against 13M. So grinding is likely a large share of proving time, and its cost in WASM matters for the browser.
 - **Not checked yet:**
-  - measured runs of the other shapes (100 bits, 2^18, k=4), and browser proving time at rate 1/64;
+  - 2^18 at 100 bits and folding 4 at 2^17 (both model only), and browser proving time at rate 1/64, grinding included;
   - how its joint opening of two commitments shares data;
   - the real size of the constraint-check part;
   - Solidity execution cost.
@@ -110,7 +117,7 @@ Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 +
 
 ## Next steps
 
-1. **Measure the remaining shapes.** 2^17 at 128 bits is measured. Still to run: 100 bits, 2^18, and k=4, all at rate 1/64 with `--schedule stepping`. Then browser proving time at rate 1/64.
+1. **Browser proving time at rate 1/64.** Three shapes are measured natively (2^17 at 100 and 128 bits, 2^18 at 128 bits). Next comes WASM proving time and memory, including how long 20–24 bits of keccak grinding takes in a browser. Grinding less adds queries and proof size, and that trade-off is worth measuring too.
 2. **Solidity WHIR verifier** for the commitment opening, measured with forge and on testnet as the FRI spike was, to confirm that execution stays under the calldata floor.
 3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
 4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
@@ -126,5 +133,7 @@ The measured runs used the reference implementation (github.com/WizardOfMenlo/wh
 
 ```bash
 ./target/release/main -f Field256 --hash Keccak -d 17 -l 100 -p 20 -r 1 -k 4 -i 4 --reps 20                        # rate 1/2, adaptive
-./target/release/main -f Field256 --hash Keccak -d 17 -l 128 -p 24 -r 6 -k 3 -i 3 --schedule stepping --reps 20    # rate 1/64, 128 bits
+./target/release/main -f Field256 --hash Keccak -d 17 -l 100 -p 24 -r 6 -k 3 -i 3 --schedule stepping --reps 20    # 2^17, 100 bits
+./target/release/main -f Field256 --hash Keccak -d 17 -l 128 -p 24 -r 6 -k 3 -i 3 --schedule stepping --reps 20    # 2^17, 128 bits
+./target/release/main -f Field256 --hash Keccak -d 18 -l 128 -p 24 -r 6 -k 4 -i 4 --schedule stepping --reps 20    # 2^18, 128 bits
 ```
