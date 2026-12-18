@@ -1,0 +1,10 @@
+{"num_variables":17,"bits":128,"pow":20,"rate":5,"fold":3,"seed":1,"setup_ms":18.7,"commit_ms":1899.7,"open_ms":1526.4,"prove_ms":3426.1,"verify_ms":1.8,"proof_bytes":87048,"wasm_memory_mb":346}
+{"num_variables":17,"bits":128,"pow":20,"rate":5,"fold":3,"seed":2,"setup_ms":9.3,"commit_ms":2095,"open_ms":1887.1,"prove_ms":3982.1,"verify_ms":1.1,"proof_bytes":87720,"wasm_memory_mb":474}
+{"num_variables":17,"bits":128,"pow":20,"rate":5,"fold":3,"seed":3,"setup_ms":11.9,"commit_ms":1876.8,"open_ms":1440.3,"prove_ms":3317.1,"verify_ms":1,"proof_bytes":88072,"wasm_memory_mb":474}
+{"num_variables":17,"bits":128,"pow":20,"rate":5,"fold":3,"seed":4,"setup_ms":9.6,"commit_ms":1777.9,"open_ms":1955.7,"prove_ms":3733.6,"verify_ms":1,"proof_bytes":87144,"wasm_memory_mb":474}
+{"num_variables":17,"bits":128,"pow":20,"rate":5,"fold":3,"seed":5,"setup_ms":9.5,"commit_ms":1761.3,"open_ms":1473.9,"prove_ms":3235.2,"verify_ms":0.9,"proof_bytes":88296,"wasm_memory_mb":474}
+{"num_variables":17,"bits":128,"pow":20,"rate":4,"fold":3,"seed":1,"setup_ms":12.9,"commit_ms":905.9,"open_ms":962.7,"prove_ms":1868.6,"verify_ms":2,"proof_bytes":96584,"wasm_memory_mb":178}
+{"num_variables":17,"bits":128,"pow":20,"rate":4,"fold":3,"seed":2,"setup_ms":9.3,"commit_ms":877.3,"open_ms":971.1,"prove_ms":1848.4,"verify_ms":1.2,"proof_bytes":94536,"wasm_memory_mb":242}
+{"num_variables":17,"bits":128,"pow":20,"rate":4,"fold":3,"seed":3,"setup_ms":9.8,"commit_ms":868.3,"open_ms":1212.6,"prove_ms":2080.9,"verify_ms":1.1,"proof_bytes":95944,"wasm_memory_mb":242}
+{"num_variables":17,"bits":128,"pow":20,"rate":4,"fold":3,"seed":4,"setup_ms":10.4,"commit_ms":883.4,"open_ms":1034.7,"prove_ms":1918.1,"verify_ms":1,"proof_bytes":95848,"wasm_memory_mb":242}
+{"num_variables":17,"bits":128,"pow":20,"rate":4,"fold":3,"seed":5,"setup_ms":9.5,"commit_ms":1017,"open_ms":793,"prove_ms":1810,"verify_ms":1.1,"proof_bytes":96328,"wasm_memory_mb":242}

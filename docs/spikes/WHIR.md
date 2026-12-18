@@ -6,11 +6,11 @@ The FRI spike ([HASH_VERIFIER.md](HASH_VERIFIER.md)) found two things:
 
 This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128 bits into one transaction, and which arithmetization a mainnet verifier should use.
 
-**Status: commitment sizes measured at three of the recommended shapes; the full-verifier figures are still a model.** The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
+**Status: commitment sizes and browser proving time measured; the full-verifier figures are still a model.** Browser proving was measured for the commitment part of a proof (see "Browser proving"). The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
 - the FRI spike's measured proofs;
 - four measured runs of the WHIR reference implementation over BN254's scalar field with keccak:
   - one at rate 1/2, which the model reproduces to within 53 bytes;
-  - three at rate 1/64 (2^17 at 100 and 128 bits, and 2^18 at 128 bits). The model gives the same query count in every round, and sizes 0.5–1.2% above the measured ones.
+  - three at rate 1/64 (2^17 at 100 and 128 bits, and 2^18 at 128 bits). The model gives the same query count in every round. Over five inputs per shape, its sizes sit 0.7–1.0% above the mean and at or above the largest proof.
 
 Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the commitment opening.
 
@@ -18,7 +18,13 @@ Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the 
 
 - **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the proof **measured 60.2 KB at 100 bits and 79.7 KB at 128 bits (about 2.43M and 3.21M gas)**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
 - **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **113 KB (about 4.5M gas)**. That's over the limit at rates a browser prover can handle.
-- **Recommendation:** a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment. At 128 bits, verify in **two transactions**. A one-transaction verify only works up to about 100 bits (about 86.4 KB, about 3.5M gas). Don't use the Spartan/R1CS route as it stands (see "Arithmetization").
+- **Browser proving is the new constraint.** In Chrome on an M5 laptop, single-threaded, the 2^17 commitment at rate 1/64 takes 6.6–8.2 s (median, by grinding cap) and about 0.7 GB of memory. Today's whole UltraHonk joinsplit proves in 0.8 s single-threaded on the same laptop. Rate 1/32 with grinding capped at 20 bits halves both, to 3.4 s and 346 MB. The proof grows to 87–88 KB: about 7% more gas than rate 1/64 at the same grinding cap, and about 10% more than at a 24-bit cap.
+- **Recommendation:**
+  - a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment;
+  - at 128 bits, verify in **two transactions**, at **rate 1/32 with a 20-bit grinding cap**;
+  - don't use the Spartan/R1CS route as it stands (see "Arithmetization").
+
+  A one-transaction verify only works up to about 100 bits, and only at rate 1/64 (about 86.4 KB, about 3.5M gas), which is the slower prover. At rate 1/32 the 100-bit verifier comes to about 94 KB, right at the limit.
 - **The field stays BN254's scalar field.** Our note commitments are Poseidon2 over that field, so moving to a small field (Goldilocks, BabyBear) would mean a new pool and new notes. The WHIR reference implementation supports this field directly.
 
 ## What was estimated
@@ -71,7 +77,43 @@ Queries per round for WHIR k=3: 26, 20, 16, 13, 11 at 100 bits and 36, 27, 22, 1
 
 These rows use the modelled commitment size. At the measured shapes the model ran 0.3–0.9 KB high. Corrected, 2^17 is about 86.4 KB at 100 bits (fits) and 112.8 KB at 128 bits (doesn't), and 2^18 at 128 bits is about 125.1 KB. None of the one-tx answers change.
 
-Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here.
+Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here. The browser measurements below argue for 1/32. At that rate the model adds about 8 KB to each row above, so the 128-bit full verifier comes to about 121 KB (about 4.9M gas) over two transactions.
+
+## Browser proving
+
+This measures the commitment part of a proof: one commit and one opening of a 2^17-element vector. Setup:
+- **Machine.** Chrome 159 on an Apple M5 laptop (10 cores, 16 GB), the same machine class as the Phase 0 bb.js numbers.
+- **Threads.** Single-threaded WebAssembly in a Web Worker, which is how the wallet proves.
+- **Harness.** `rust/whir-spike/wasm-bench`, which calls the reference implementation at the commit measured above. It also builds natively, single-threaded, for comparison.
+- **Inputs.** Five different inputs per shape, because both grinding time and proof size depend on the input. Times are medians, with the range.
+
+All rows are 128 bits, k=3, 2^17:
+
+| Rate | Grinding cap | Proof (5 inputs) | Calldata gas (mean) | Browser, median [range] | Native, 1 thread | Memory (first proof) |
+|---|---|---|---|---|---|---|
+| 1/64 | 24 | 78.9–80.4 KB | 3.22M | 8.2 s [7.4–11.7] | 4.6 s | 682 MB |
+| 1/64 | 20 | 81.5–82.5 KB | 3.30M | 6.8 s [6.6–7.2] | 3.5 s | 682 MB |
+| 1/64 | 16 | 84.7–85.4 KB | 3.42M | 6.6 s [6.5–6.7] | 3.3 s | 682 MB |
+| **1/32** | **20** | **87.0–88.3 KB** | **3.53M** | **3.4 s [3.2–4.0]** | **1.8 s** | **346 MB** |
+| 1/16 | 20 | 94.5–96.6 KB | 3.85M | 1.9 s [1.8–2.1] | 1.0 s | 178 MB |
+
+Also at rate 1/64 with a 24-bit cap:
+- **2^17 at 100 bits:** 59.2–60.4 KB, 16.5 s [12.3–17.7] in the browser, 11.3 s native, 682 MB.
+- **2^18 at 128 bits (k=4):** 84.3–85.6 KB, 15.8 s [13.9–16.6] in the browser, 8.9 s native, 1,330 MB.
+
+What this shows:
+- **Rate 1/64 is too heavy for a browser wallet.** The commitment alone takes 6.6–8.2 s and about 0.7 GB, and 2^18 needs 1.3 GB. For comparison, today's whole UltraHonk joinsplit proof takes 0.8 s single-threaded (0.3 s on 10 threads) on the same laptop.
+- **Rate 1/32 with a 20-bit grinding cap is the better default.** It halves time (3.4 s) and memory (346 MB) for about 5.6 KB more proof than rate 1/64 at the same cap (about 220k more gas, 7%). The commitment still fits one transaction.
+- **Rate 1/16 halves time and memory again** (1.9 s, 178 MB), but costs about 17% more gas than 1/64 at the same cap, and its commitment alone can exceed 94 KB. That matters less at 128 bits, where the full verifier takes two transactions anyway. It's the fallback if phones need it.
+- **Cap grinding at 20 bits.** A 24-bit cap saves about 2 KB of proof but adds 1.4 s at the median and a long tail (up to 11.7 s), because the nonce search is random. Going below 20 bits saves little time (6.6 s at 16 against 6.8 s at 20) and grows the proof. The worst case is 100 bits with a 24-bit cap: 16.5 s, because fewer queries are needed and the prover grinds the most.
+- **WebAssembly runs at about half native speed.** Committing is 2.0–2.1× slower than native, opening 1.4–1.9× (keccak grinding loses less than field arithmetic does). WebAssembly has no 64×64→128-bit multiply for 256-bit field arithmetic. bb.js uses hand-tuned WebAssembly arithmetic and the WHIR reference doesn't, so there is likely room to speed it up.
+- **Memory is the high-water mark.** It's measured as WebAssembly linear memory after a fresh worker's first proof; that memory never shrinks, so this is the peak. Repeated proofs in the same worker grew it to 938 MB at rate 1/64 (allocator fragmentation), so the wallet should prove in a fresh worker each time.
+- **Browser and native agree.** For every input (35 of 35), browser and native produced proofs of byte-identical size, and every browser proof verified in the browser in about 1 ms.
+
+Not measured yet:
+- **The rest of the prover:** witness generation, the constraint-check sumchecks, and opening the selector commitment. A full proof will take longer than these numbers.
+- **Threaded WebAssembly.** Natively, the commit phase went from 1.8 s on one thread to 0.5 s on ten (about 3.6×). The wallet already turns on SharedArrayBuffer (COOP/COEP), so a threaded build (rayon through wasm-bindgen-rayon, on a nightly toolchain) should gain a similar factor.
+- **Phones, Safari and Firefox.** Phones will be slower, and mobile browsers cap WebAssembly memory lower. Both favour rate 1/32 or 1/16.
 
 ## How far to trust the model
 
@@ -92,9 +134,10 @@ Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit comm
 
   - The round layouts match the model's. At k=3: four folding rounds (inverse rate 2^6, 2^8, 2^10, 2^12), then a final round at 2^14 that sends 32 coefficients in the clear. At k=4 on 2^18: three rounds (2^6, 2^9, 2^12), then a final round at 2^15 with 64 coefficients.
   - Grinding per round came in under the 24-bit cap: just enough for each round's whole number of queries (for example 22.5, 21.9, 19.6 and 21.3 bits at 2^17 and 128 bits).
-  - The 100-bit run took longer to open than the 128-bit run. It ground more: about 28M expected hashes against 13M. So grinding is likely a large share of proving time, and its cost in WASM matters for the browser.
+  - The 100-bit run took longer to open than the 128-bit run. It ground more: about 28M expected hashes against 13M. The browser runs confirm that grinding is a large share of proving time (see "Browser proving").
+  - Proof size depends on the input by about ±1%, because the queried positions decide how much the Merkle paths overlap. Over five inputs per shape (the browser runs), the model's size sits 0.7–1.0% above the mean and at or above the largest proof (80,586 B against at most 80,424 B, 60,520 against 60,424, and 85,734 against 85,600).
 - **Not checked yet:**
-  - 2^18 at 100 bits and folding 4 at 2^17 (both model only), and browser proving time at rate 1/64, grinding included;
+  - 2^18 at 100 bits and folding 4 at 2^17 (both model only);
   - how its joint opening of two commitments shares data;
   - the real size of the constraint-check part;
   - Solidity execution cost.
@@ -117,7 +160,7 @@ Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 +
 
 ## Next steps
 
-1. **Browser proving time at rate 1/64.** Three shapes are measured natively (2^17 at 100 and 128 bits, 2^18 at 128 bits). Next comes WASM proving time and memory, including how long 20–24 bits of keccak grinding takes in a browser. Grinding less adds queries and proof size, and that trade-off is worth measuring too.
+1. **Threaded WebAssembly, then phones.** Build the bench with rayon over SharedArrayBuffer (wasm-bindgen-rayon) and measure it on 10 threads. Then measure an iPhone (Safari) and an Android phone (Chrome) at rates 1/32 and 1/16, including whether the memory fits.
 2. **Solidity WHIR verifier** for the commitment opening, measured with forge and on testnet as the FRI spike was, to confirm that execution stays under the calldata floor.
 3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
 4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
@@ -137,3 +180,5 @@ The measured runs used the reference implementation (github.com/WizardOfMenlo/wh
 ./target/release/main -f Field256 --hash Keccak -d 17 -l 128 -p 24 -r 6 -k 3 -i 3 --schedule stepping --reps 20    # 2^17, 128 bits
 ./target/release/main -f Field256 --hash Keccak -d 18 -l 128 -p 24 -r 6 -k 4 -i 4 --schedule stepping --reps 20    # 2^18, 128 bits
 ```
+
+The browser and single-threaded native runs: see [rust/whir-spike/wasm-bench/README.md](../../rust/whir-spike/wasm-bench/README.md). Raw results are in its `results/` folder.

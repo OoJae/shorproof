@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>whir wasm bench</title>
+<pre id="out"></pre>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const cfgs = q.get('cfgs') ? q.get('cfgs').split(';').map(c => c.split(',').map(Number)) : q.get('quick') ? [[12, 100, 16, 2, 3]]
+  : [[17, 128, 24, 6, 3], [17, 100, 24, 6, 3], [18, 128, 24, 6, 4], [17, 128, 20, 6, 3], [17, 128, 16, 6, 3]];
+const reps = +(q.get('reps') || 5);
+window.__results = []; window.__errors = []; window.__done = false;
+const out = document.getElementById('out');
+window.__env = { ua: navigator.userAgent, cores: navigator.hardwareConcurrency, deviceMemory: navigator.deviceMemory };
+out.textContent = JSON.stringify(window.__env) + '\n';
+for (const cfg of cfgs) {
+  await new Promise((resolve) => {
+    const w = new Worker('./worker.js', { type: 'module' });
+    w.onmessage = (e) => {
+      const d = e.data;
+      if (d.type === 'run') { window.__results.push(d.r); out.textContent += JSON.stringify(d.r) + '\n'; }
+      else { if (d.type === 'error') { window.__errors.push(d.msg); out.textContent += 'ERROR ' + d.msg + '\n'; } w.terminate(); resolve(); }
+    };
+    w.onerror = (e) => { window.__errors.push(e.message); out.textContent += 'WORKER ERROR ' + e.message + '\n'; w.terminate(); resolve(); };
+    w.postMessage({ cfg, reps });
+  });
+}
+window.__done = true; document.title = 'done';
+</script>

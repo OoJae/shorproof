@@ -1,0 +1,34 @@
+[package]
+name = "whir-wasm-bench"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Spike: WHIR prover timing in the browser (WebAssembly) vs native, over BN254's scalar field with keccak (docs/spikes/WHIR.md)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "native"
+path = "src/main.rs"
+
+[dependencies]
+# The WHIR reference implementation, pinned to the commit measured natively in docs/spikes/WHIR.md.
+# Default features off: no rayon, so native and wasm runs are both single-threaded.
+whir = { git = "https://github.com/WizardOfMenlo/whir", rev = "933192ec2f24bff41a6fd7712e367e98137c324a", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Must match the installed wasm-bindgen CLI exactly.
+wasm-bindgen = "=0.2.129"
+# The transcript crate (spongefish) draws prover randomness through getrandom; in a browser that is crypto.getRandomValues.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[features]
+# Native only: turn rayon back on to compare with the multi-threaded reference runs.
+parallel = ["whir/parallel"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
