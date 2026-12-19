@@ -1,0 +1,16 @@
+--- a/lib/src/merkle.nr
++++ b/lib/src/merkle.nr
+@@ -15,11 +15,8 @@
+     let bits: [bool; DEPTH] = (index as Field).to_le_bits();
+     let mut node = leaf;
+     for i in 0..DEPTH {
+-        node = if bits[i] {
+-            hash_node(path[i], node)
+-        } else {
+-            hash_node(node, path[i])
+-        };
++        let d = bits[i] as Field * (path[i] - node); // swaps the pair when the bit is set
++        node = hash_node(node + d, path[i] - d);
+     }
+     node
+ }

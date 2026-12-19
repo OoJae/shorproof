@@ -5,7 +5,8 @@
 //! EVM has an opcode for the former only. Calls the reference implementation's public API; every honest
 //! proof is checked with the reference verifier before it is written.
 //!
-//! usage: whir-sol-fixtures <out.json> n=17 bits=128 pow=20 rate=5 fold=3 seed=1 [cheat=value|final|zero]
+//! usage: whir-sol-fixtures <out.json> n=17 bits=128 pow=20 rate=5 fold=3 seed=1 [first=4] [cheat=value|final|zero]
+//! `first` is the first round's fold when it differs from the others.
 
 use std::{collections::HashMap, env, fmt::Write as _, fs};
 
@@ -114,13 +115,13 @@ fn layout(config: &ProtocolConfig<M>) -> Vec<Code> {
             mode: IrsMode::Standard,
         })
     };
-    let (mut vars, mut rate, k) = (spec.size.ilog2() as usize, spec.rate, spec.folds[0]);
-    assert_eq!(spec.folds[0], spec.folds[1]);
+    let (mut vars, mut rate, mut k) = (spec.size.ilog2() as usize, spec.rate, spec.folds[0]);
     let mut codes = Vec::new();
-    while vars >= 2 * k {
+    while vars >= k + spec.folds[1] {
         codes.push(irs(1 << vars, rate, k));
         vars -= k;
         rate += k as u32 - 1;
+        k = spec.folds[1];
     }
     codes.push(irs(1 << vars, rate, 0));
     assert_eq!(codes.last(), Some(config.final_commit()), "layout differs from the reference");
@@ -147,7 +148,7 @@ fn layout(config: &ProtocolConfig<M>) -> Vec<Code> {
         );
         let code = Code { irs: source.clone(), ood, sumcheck_pow, query_pow: grind(spec, query_bits) };
         let last = i + 1 == codes.len();
-        let rounds = if last { source.vector_size().ilog2() } else { k as u32 };
+        let rounds = if last { source.vector_size() } else { source.interleaving_depth() }.ilog2();
         let sumcheck = SumcheckConfig::<F>::new(source.vector_size(), sumcheck_pow, rounds as usize, SumcheckMode::Standard);
         if last {
             let _ = writeln!(shown, "Final:\n  commit   {source}\n  sumcheck {sumcheck}");
@@ -172,6 +173,7 @@ fn main() {
         .collect();
     let get = |k: &str| opts[k].parse::<u64>().expect("number");
     let (n, seed) = (get("n") as usize, get("seed"));
+    let first = opts.get("first").map_or(get("fold"), |x| x.parse().expect("number"));
     let cheat = opts.get("cheat").map_or("", String::as_str);
 
     let config = ProtocolConfig::<M>::derive(Params {
@@ -182,7 +184,7 @@ fn main() {
         hash: hash::KECCAK,
         size: 1 << n,
         rate: get("rate") as u32,
-        folds: [get("fold") as usize; 2],
+        folds: [first as usize, get("fold") as usize],
         schedule: RateSchedule::Stepping,
     })
     .expect("valid parameters");

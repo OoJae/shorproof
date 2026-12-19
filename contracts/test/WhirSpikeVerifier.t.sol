@@ -168,6 +168,14 @@ contract WhirSpikeVerifierTest is Test {
         _measure("v17_b100_r6_p20");
     }
 
+    /// docs/spikes/CONSTRAINTS.md: a 2^14 (batch: 2^15) witness beside its random twin. Same layout as a vector
+    /// twice as long whose first fold is one larger.
+    function test_gas_withTwin() public {
+        _measure("twin14_b128_r5_p20");
+        _measure("twin14_b128_r6_p20");
+        _measure("twin15_b128_r6_p20");
+    }
+
     // ---------------------------------------------------------------- acceptance on other shapes
 
     function test_tiny() public {

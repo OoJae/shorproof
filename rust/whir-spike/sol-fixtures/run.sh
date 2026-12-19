@@ -27,3 +27,8 @@ done
 run v17_b128_r6_p24 n=17 bits=128 pow=24 rate=6 fold=3 seed=1
 run v17_b128_r4_p20 n=17 bits=128 pow=20 rate=4 fold=3 seed=1
 run v17_b100_r6_p20 n=17 bits=100 pow=20 rate=6 fold=3 seed=1
+# The shapes of docs/spikes/CONSTRAINTS.md: a 2^14 (batch: 2^15) witness and its random twin, side by side.
+for rate in 5 6; do
+  run "twin14_b128_r${rate}_p20" n=15 bits=128 pow=20 rate=$rate fold=3 first=4 seed=1
+done
+run twin15_b128_r6_p20 n=16 bits=128 pow=20 rate=6 fold=3 first=4 seed=1

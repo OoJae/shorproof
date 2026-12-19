@@ -6,6 +6,12 @@ The FRI spike ([HASH_VERIFIER.md](HASH_VERIFIER.md)) found two things:
 
 This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128 bits into one transaction, and which arithmetization a mainnet verifier should use.
 
+> **Updated 2026-12-19: [CONSTRAINTS.md](CONSTRAINTS.md) replaces this page's recommendation.**
+> - **Every figure here is for WHIR without zero-knowledge.** Shorproof needs it, and this page didn't say so. The reference's zero-knowledge mode takes the recommended shape from 88 KB to 175 KB.
+> - **Our circuits fit in 2^14 values, not 2^17.** With a cheaper way to hide the witness, a 128-bit proof is about 72 KB and fits one transaction.
+>
+> The measurements below stand for the shapes they name. The full-verifier estimates, the two-transaction plan and the HyperPlonk recommendation are superseded.
+
 **Status: commitment sizes, browser proving time and on-chain verification gas measured; the full-verifier figures are still a model.** Both proving and verification were measured for the commitment part of a proof only (see "Browser proving" and "On-chain verification"). The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
 - the FRI spike's measured proofs;
 - four measured runs of the WHIR reference implementation over BN254's scalar field with keccak:
@@ -252,11 +258,15 @@ Not done:
 
 ## Arithmetization
 
+*Superseded by [CONSTRAINTS.md](CONSTRAINTS.md).*
+
 - **Spartan over R1CS (the ProveKit route).** ProveKit compiles Noir to R1CS and proves with Spartan plus WHIR, so it would reuse our circuits most directly. But Spartan's verifier must evaluate the R1CS matrices at a random point. Done directly, that costs time linear in the matrices' nonzero entries: about 400k for a 2^17 system, so over 1M modular multiplications. That's far past the 32M-gas transaction limit, before even storing the matrices. ProveKit's on-chain path compresses the proof with a Groth16 wrapper, which is a BN254 pairing proof and exactly what we're replacing. Committing the matrices instead (Spark-style) makes the matrix check succinct, but adds several more opened commitments and memory-checking arguments, so proofs grow past the HyperPlonk estimate above.
 - **HyperPlonk-style multilinear constraints (recommended).** The circuit's gates become fixed selector columns, committed once at setup, plus witness columns committed per proof. A zerocheck sumcheck proves the gate constraints, and a permutation/lookup sumcheck proves the wiring. The verifier's work is logarithmic in circuit size, plus one batched WHIR opening of the witness and selector commitments at the sumcheck point. That's what the full-verifier rows above estimate. It maps closely onto the UltraHonk gate structure our circuits already compile to, but it needs our own backend from Noir's ACIR to this constraint system. No off-the-shelf Noir backend produces WHIR proofs with an EVM verifier.
 - **AIR over a small field (Plonky3 and similar).** This means rewriting every circuit, and moving off BN254's field changes every note commitment. Not worth it for us.
 
 ## Two-transaction verification
+
+*No longer needed for the pool's circuits: see [CONSTRAINTS.md](CONSTRAINTS.md).*
 
 At 128 bits the proof is split after the first round. Sizes are for the recommended shape (rate 1/32, 20-bit cap):
 1. **First transaction, about 68 KB.** The constraint check (6.7 KB, estimated), the first round's messages, and the first round's openings of the witness (29.9 KB measured) and of the selectors (31.2 KB modelled). It stores one 32-byte hash of the verifier's state: the transcript, the running claim, the challenges and the query points so far.
@@ -268,10 +278,10 @@ Overhead is one extra base fee, a fresh storage slot and the repeated state: rou
 
 ## Next steps
 
-1. **Other phones.** Measure an older iPhone and an Android phone at rates 1/32 and 1/16, with one reused worker. (One top-end iPhone is done: see "On a phone".)
-2. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
-3. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
-4. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused). Neither changes the conclusions today.
+The plan continues in [CONSTRAINTS.md](CONSTRAINTS.md). From this page, still open:
+
+1. **Other phones.** Measure an older iPhone and an Android phone, with one reused worker. (One top-end iPhone is done: see "On a phone".)
+2. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused).
 
 ## Reproduce
 
