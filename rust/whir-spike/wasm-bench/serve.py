@@ -21,8 +21,8 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.send_response(400)
         self.end_headers()
     def end_headers(self):
-        # phone.html reloads between proofs, so let the phone keep the scripts and the module instead of downloading them again.
-        self.send_header('Cache-Control', 'max-age=1800' if results and self.path.endswith(('.js', '.wasm')) else 'no-store')
+        # phone.html reloads between proofs, so let the phone keep the scripts and the module, but check each time that they haven't changed.
+        self.send_header('Cache-Control', 'no-cache' if results and self.path.endswith(('.js', '.wasm')) else 'no-store')
         # A proxy may compress the module and drop Content-Length, so state its real size for phone.html's progress and check.
         if self.path.endswith('.wasm') and os.path.isfile(self.translate_path(self.path)):
             self.send_header('X-File-Size', str(os.path.getsize(self.translate_path(self.path))))

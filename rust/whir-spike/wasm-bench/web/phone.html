@@ -16,30 +16,48 @@
 <p id="status"></p>
 <div id="log"></div>
 <script type="module">
-// Every proof runs in a fresh worker, so each memory figure is that proof's peak, and the page reloads after each
-// one: iOS killed the tab partway through a run of back-to-back proofs on a single page. Progress is kept in localStorage, so
-// the run continues by itself after a reload or a crash, and the proof that crashed is recorded as failed. Each
-// event is posted to serve.py as it happens.
+// Two modes:
+// - reuse=1 (default): one worker for the whole run, keeping its shared memory and thread pool between proofs.
+// - reuse=0: a fresh worker and a page reload for every proof. Each memory figure is then that proof's peak, but on
+//   iOS repeated threaded proofs fail this way, because the memory of finished workers is released late.
+// Progress is kept in localStorage, so the run continues by itself if the browser kills the tab, and the proof
+// that was running is recorded as failed. Each event is posted to serve.py as it happens.
 // plan=threads:n,bits,pow,rate,fold;...  threads 0 = single-threaded build. Threaded entries need a cross-origin-
 // isolated page, so HTTPS; they are skipped otherwise. Over plain http, the iPhone tested also ran WebAssembly about 27x slower.
 const q = new URLSearchParams(location.search);
+const reuse = q.get('reuse') !== '0';
 const seeds = +(q.get('seeds') || 5);
-const plan = (q.get('plan') || '0:17,128,20,5,3;2:17,128,20,5,3;4:17,128,20,5,3;6:17,128,20,5,3;4:17,128,20,4,3')
+const rounds = +(q.get('rounds') || (reuse ? 5 : 1)); // times to go through all the seeds
+const plan = (q.get('plan') || (reuse ? '4:17,128,20,5,3' : '0:17,128,20,5,3;2:17,128,20,5,3;4:17,128,20,5,3;6:17,128,20,5,3;4:17,128,20,4,3'))
   .split(';').map(e => { const [t, c] = e.split(':'); return { threads: +t, cfg: c.split(',').map(Number) }; })
   .filter(e => !e.threads || self.crossOriginIsolated);
 // One round of every shape per input, starting one shape later each round, so heat affects the shapes evenly.
-const runs = Array.from({ length: seeds }, (_, i) => plan.map((_, k) => ({ ...plan[(i + k) % plan.length], seed: i + 1 }))).flat();
+const runs = Array.from({ length: seeds * rounds }, (_, i) => plan.map((_, k) => ({ ...plan[(i + k) % plan.length], seed: i % seeds + 1 }))).flat();
 const MAX_PAGES = 16384; // 1 GB of shared memory at most
 const LIMIT_MS = 180000; // per proof
 const SLOW_MS = 4000; // the 2^12 check takes well under a second when WebAssembly is compiled
 const PAUSE_MS = 2000; // between proofs
-const KEY = 'whir-bench', PLAN = JSON.stringify(runs);
+const KEY = 'whir-bench', PLAN = JSON.stringify({ reuse, runs });
 const save = (st) => localStorage.setItem(KEY, JSON.stringify({ ...st, at: Date.now() }));
 const saved = () => { try { const st = JSON.parse(localStorage.getItem(KEY)); return st && st.plan === PLAN && Date.now() - st.at < 600000 ? st : null; } catch { return null; } };
 let state = saved();
 const session = state ? state.session : Math.random().toString(36).slice(2, 8);
 const $ = (id) => document.getElementById(id);
-const post = (body) => fetch('/results', { method: 'POST', body: JSON.stringify({ session, ...body }) }).catch(() => {});
+// Events wait in an outbox until serve.py confirms them, so a dropped connection doesn't lose results. `at` identifies
+// an event: one whose confirmation was lost can arrive twice.
+const OUTBOX = 'whir-outbox';
+const outbox = () => { try { return JSON.parse(localStorage.getItem(OUTBOX)) || []; } catch { return []; } };
+let flushing = Promise.resolve();
+const flush = () => flushing = flushing.then(async () => {
+  for (let box = outbox(); box.length; box = outbox()) {
+    try {
+      const res = await fetch('/results', { method: 'POST', body: JSON.stringify(box[0]), signal: AbortSignal.timeout(5000) });
+      if (!res.ok && res.status !== 400) return; // 400: serve.py doesn't want it, so don't retry
+    } catch { return; }
+    localStorage.setItem(OUTBOX, JSON.stringify(outbox().slice(1)));
+  }
+});
+const post = (body) => { localStorage.setItem(OUTBOX, JSON.stringify([...outbox(), { session, at: Date.now(), ...body }])); return flush(); };
 let hidden = false;
 document.addEventListener('visibilitychange', () => { if (document.hidden) hidden = true; });
 
@@ -76,20 +94,29 @@ async function load() {
   } catch (e) { $('status').textContent = e.message; }
 }
 
+let live = null; // the worker in use
+const drop = () => { if (live) live.w.terminate(); live = null; };
 const one = ({ cfg, seed, threads }) => new Promise((resolve) => {
+  if (live && live.threads !== threads) drop();
+  const fresh = !live;
+  if (fresh) live = { w: new Worker('./worker.js', { type: 'module' }), threads };
+  const { w } = live;
   let out = { type: 'error', msg: 'worker ended without a result' };
-  const w = new Worker('./worker.js', { type: 'module' });
+  const end = () => { clearTimeout(timer); if (!reuse || out.type === 'error') drop(); resolve(out); };
   const timer = setTimeout(() => { out = { type: 'error', msg: `no result after ${LIMIT_MS / 1000} s` }; end(); }, LIMIT_MS);
-  const end = () => { clearTimeout(timer); w.terminate(); resolve(out); };
-  w.onmessage = ({ data }) => { if (data.type === 'run') out = data; else { if (data.type === 'error') out = data; end(); } };
+  w.onmessage = ({ data }) => { if (data.type === 'run') out = { ...data, fresh }; else { if (data.type === 'error') out = data; end(); } };
   w.onerror = (e) => { out = { type: 'error', msg: e.message || 'worker failed to load' }; end(); };
-  w.postMessage({ cfg, reps: 1, threads, firstSeed: seed, wasm: wasm[dirOf(threads)], maxPages: MAX_PAGES });
+  w.postMessage({ cfg, reps: 1, threads, firstSeed: seed, wasm: fresh ? wasm[dirOf(threads)] : undefined, maxPages: MAX_PAGES });
 });
 
 const finish = async (msg, failed) => {
   localStorage.removeItem(KEY);
   await post({ type: 'done', failed, msg });
-  $('status').textContent = msg;
+  for (const until = Date.now() + 600000; outbox().length && Date.now() < until; await flush()) {
+    $('status').textContent = `All proofs are done. Waiting for a connection to send ${outbox().length} results, keep this page open.`;
+    await new Promise(r => setTimeout(r, 3000));
+  }
+  $('status').textContent = outbox().length ? 'Finished, but some results could not be sent. Please take a screenshot of this page.' : msg;
   $('go').disabled = false;
 };
 const name = (run) => `rate 1/${2 ** run.cfg[3]}, ${run.threads || 1} thread${run.threads > 1 ? 's' : ''}, input ${run.seed}`;
@@ -108,7 +135,7 @@ async function next() {
   const { i, failed } = state;
   if (i >= runs.length) return finish(failed ? `Finished, ${failed} failed. You can close this page.` : 'Finished. You can close this page.', failed);
   const run = runs[i];
-  $('status').textContent = `Proof ${i + 1} of ${runs.length}… The page reloads after each one.`;
+  $('status').textContent = `Proof ${i + 1} of ${runs.length}…${reuse ? '' : ' The page reloads after each one.'}`;
   await new Promise(r => setTimeout(r, PAUSE_MS));
   await post({ type: 'start', i, ...run });
   save({ ...state, running: true });
@@ -118,12 +145,13 @@ async function next() {
   state = { ...state, i: i + 1, running: false, failed: failed + (ok ? 0 : 1),
     log: state.log + `${name(run)}: ${ok ? `${(d.r.prove_ms / 1000).toFixed(2)} s, ${d.r.wasm_memory_mb} MB` : `FAILED ${d.msg}`}\n` };
   save(state);
-  await post(ok ? { type: 'run', i, r: { ...d.r, hidden } } : { type: 'error', i, ...run, msg: d.msg });
-  location.reload();
+  await post(ok ? { type: 'run', i, r: { ...d.r, hidden, fresh: d.fresh } } : { type: 'error', i, ...run, msg: d.msg });
+  if (!reuse) return location.reload();
+  return next();
 }
 $('go').onclick = async () => {
   $('go').disabled = true;
-  await post({ type: 'env', ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: self.crossOriginIsolated, total: runs.length });
+  await post({ type: 'env', ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: self.crossOriginIsolated, reuse, total: runs.length });
   $('status').textContent = 'Quick check…';
   const check = await one({ cfg: [12, 100, 10, 2, 3], seed: 1, threads: 0 });
   await post({ type: 'check', ...(check.r ? { prove_ms: check.r.prove_ms, verify_ms: check.r.verify_ms } : { msg: check.msg }) });
@@ -132,6 +160,7 @@ $('go').onclick = async () => {
   save(state);
   return next();
 };
+flush();
 load();
 </script>
 </html>

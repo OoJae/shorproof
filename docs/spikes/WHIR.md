@@ -18,7 +18,7 @@ Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the 
 
 - **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the proof **measured 60.2 KB at 100 bits and 79.7 KB at 128 bits (about 2.43M and 3.21M gas)**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
 - **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **113 KB (about 4.5M gas)**. That's over the limit at rates a browser prover can handle.
-- **Browser proving is the new constraint.** In Chrome on an M5 laptop, single-threaded, the 2^17 commitment at rate 1/64 takes 6.6–8.2 s (median, by grinding cap) and about 0.7 GB of memory. Today's whole UltraHonk joinsplit proves in 0.8 s single-threaded on the same laptop. Rate 1/32 with grinding capped at 20 bits halves both, to 3.4 s and 346 MB. Ten threads bring that to 0.7 s at 366 MB, so on a laptop the limit is now memory more than time. An iPhone 17 Pro Max takes 4.7 s on one thread at the same memory. The proof grows to 87–88 KB: about 7% more gas than rate 1/64 at the same grinding cap, and about 10% more than at a 24-bit cap.
+- **Browser proving is the new constraint.** In Chrome on an M5 laptop, single-threaded, the 2^17 commitment at rate 1/64 takes 6.6–8.2 s (median, by grinding cap) and about 0.7 GB of memory. Today's whole UltraHonk joinsplit proves in 0.8 s single-threaded on the same laptop. Rate 1/32 with grinding capped at 20 bits halves both, to 3.4 s and 346 MB. Ten threads bring that to 0.7 s at 366 MB, so on a laptop the limit is now memory more than time. An iPhone 17 Pro Max takes 4.7 s on one thread, or 1.7 s on four with 482 MB. The proof grows to 87–88 KB: about 7% more gas than rate 1/64 at the same grinding cap, and about 10% more than at a 24-bit cap.
 - **Recommendation:**
   - a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment;
   - at 128 bits, verify in **two transactions**, at **rate 1/32 with a 20-bit grinding cap**;
@@ -107,7 +107,7 @@ What this shows:
 - **Rate 1/16 halves time and memory again** (1.9 s, 178 MB), but costs about 17% more gas than 1/64 at the same cap, and its commitment alone can exceed 94 KB. That matters less at 128 bits, where the full verifier takes two transactions anyway. It's the fallback if phones need it.
 - **Cap grinding at 20 bits.** A 24-bit cap saves about 2 KB of proof but adds 1.4 s at the median and a long tail (up to 11.7 s), because the nonce search is random. Going below 20 bits saves little time (6.6 s at 16 against 6.8 s at 20) and grows the proof. The worst case is 100 bits with a 24-bit cap: 16.5 s, because fewer queries are needed and the prover grinds the most.
 - **WebAssembly runs at about half native speed.** Committing is 2.0–2.1× slower than native, opening 1.4–1.9× (keccak grinding loses less than field arithmetic does). WebAssembly has no 64×64→128-bit multiply for 256-bit field arithmetic. bb.js uses hand-tuned WebAssembly arithmetic and the WHIR reference doesn't, so there is likely room to speed it up.
-- **Memory is the high-water mark.** It's measured as WebAssembly linear memory after a fresh worker's first proof; that memory never shrinks, so this is the peak. Repeated proofs in the same worker grew it to 938 MB at rate 1/64 (allocator fragmentation), so the wallet should prove in a fresh worker each time.
+- **Memory is the high-water mark.** It's measured as WebAssembly linear memory after a fresh worker's first proof; that memory never shrinks, so this is the peak. Repeated proofs in the same worker grew it to 938 MB at rate 1/64 (allocator fragmentation). At rate 1/32 it levels off: 482 MB from the second proof to the 25th on four threads, so one worker can be reused.
 - **Browser and native agree.** For every input (35 of 35), browser and native produced proofs of byte-identical size, and every browser proof verified in the browser in about 1 ms.
 
 ### With threads
@@ -143,7 +143,16 @@ What this shows:
 
 ### On a phone
 
-An iPhone 17 Pro Max (iOS 27.2.1, Chrome 159, which uses Apple's WebKit), over HTTPS, at 2^17 and 128 bits with a 20-bit grinding cap. Each proof ran in a fresh worker:
+An iPhone 17 Pro Max (iOS 27.2.1), over HTTPS, at 2^17 and 128 bits with a 20-bit grinding cap. Chrome 159 and Safari 27.2 both use Apple's WebKit.
+
+**One worker reused for every proof,** keeping its shared memory and thread pool. Rate 1/32, four threads, 25 proofs in a row:
+
+| Browser | Finished | Median [range] | First five, last five | Memory |
+|---|---|---|---|---|
+| **Chrome** | **25 of 25** | **1.7 s [1.6–2.1]** | 1.7 s, 1.7 s | 354 MB, then **482 MB** from the second proof on |
+| **Safari** | **25 of 25** | **1.7 s [1.6–2.1]** | 1.7 s, 1.9 s | the same |
+
+**A fresh worker for every proof,** in Chrome:
 
 | Rate | Threads | Proofs | Median [range] | Laptop | Memory |
 |---|---|---|---|---|---|
@@ -157,14 +166,15 @@ An iPhone 17 Pro Max (iOS 27.2.1, Chrome 159, which uses Apple's WebKit), over H
 The threaded rows have few samples, because some threaded proofs failed (below). They come from a second run that mixed the shapes and reloaded the page after every proof. An earlier back-to-back run slowed down as it went (two threads: 2.8 s to 4.4 s), from heat or memory pressure.
 
 What this shows:
-- **Rate 1/32 works on this phone.** One-thread proofs take about a third longer than on the laptop, and none of the 15 over HTTPS failed. This is a top-end phone, so older ones will be slower and may have less memory.
-- **Threads are faster but not yet dependable.** Four threads take 1.7 s, but repeated threaded proofs run out of memory: the browser killed the tab twice and refused to create the shared memory 7 times. The failures start after several threaded proofs, so shared memory from finished workers appears to be released late, even across page reloads. Each memory reserves up to 1 GB here (the build's own default is 4 GB). A wallet should keep one shared memory and thread pool alive instead of creating them per proof, and fall back to one thread. That is untested.
+- **Rate 1/32 works on this phone.** With four threads it takes 1.7 s, against 0.99 s on the laptop. One-thread proofs take about a third longer than on the laptop, and none of the 15 over HTTPS failed. This is a top-end phone, so older ones will be slower and may have less memory.
+- **Threads are dependable only if the memory is reused.** With a fresh worker per proof, repeated threaded proofs ran out of memory: the browser killed the tab twice and refused to create the shared memory 7 times, even with a page reload between proofs. Shared memory from finished workers appears to be released late. With one reused worker, all 50 proofs finished.
+- **So a wallet should start one worker and thread pool and keep them,** with a single-threaded fallback. The cost is holding 482 MB between proofs. Not tested: the same thing inside a full wallet page, or after the browser has been in the background for a while.
 - **Serve it over HTTPS.** Over plain `http://` on the local network, the same phone took 64 s at rate 1/16 and 127 s at 1/32, about 27 times longer, with identical proofs. That fits WebKit's Enhanced Security mode, which can apply to plain-http pages and turns off compilation, but the cause isn't confirmed.
-- **The proofs match.** All 33 proofs over HTTPS and all 13 over http are byte-identical (by digest) to the native ones.
+- **The proofs match.** Every proof that reached the results server (64 over HTTPS, 13 over http) is byte-identical (by digest) to the native one. The server lost its connection during the Safari run and received 6 of the 25, so the other 19 times come from the phone's screen. The page lists a proof only after verifying it.
 
 Not measured yet:
 - **The rest of the prover:** witness generation, the constraint-check sumchecks, and opening the selector commitment. A full proof will take longer than these numbers.
-- **Other devices.** Older iPhones, Android, Safari itself and Firefox. Older phones favour rate 1/16 if 1/32 is too slow or too large for them.
+- **Other devices.** Older iPhones, Android and Firefox. Older phones favour rate 1/16 if 1/32 is too slow or too large for them.
 
 ## How far to trust the model
 
@@ -211,7 +221,7 @@ Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 +
 
 ## Next steps
 
-1. **Dependable threads on iPhone, then other phones.** Keep one shared memory and thread pool across proofs and check that repeated proofs stop failing. Then measure an older iPhone and an Android phone at rates 1/32 and 1/16. (One top-end iPhone is done: see "On a phone".)
+1. **Other phones.** Measure an older iPhone and an Android phone at rates 1/32 and 1/16, with one reused worker. (One top-end iPhone is done: see "On a phone".)
 2. **Solidity WHIR verifier** for the commitment opening, measured with forge and on testnet as the FRI spike was, to confirm that execution stays under the calldata floor.
 3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
 4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
