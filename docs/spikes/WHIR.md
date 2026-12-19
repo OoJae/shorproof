@@ -6,7 +6,7 @@ The FRI spike ([HASH_VERIFIER.md](HASH_VERIFIER.md)) found two things:
 
 This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128 bits into one transaction, and which arithmetization a mainnet verifier should use.
 
-**Status: commitment sizes and browser proving time measured; the full-verifier figures are still a model.** Browser proving was measured for the commitment part of a proof (see "Browser proving"). The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
+**Status: commitment sizes, browser proving time and on-chain verification gas measured; the full-verifier figures are still a model.** Both proving and verification were measured for the commitment part of a proof only (see "Browser proving" and "On-chain verification"). The size model (`rust/whir-spike/estimate.py`) is checked against (see "How far to trust the model"):
 - the FRI spike's measured proofs;
 - four measured runs of the WHIR reference implementation over BN254's scalar field with keccak:
   - one at rate 1/2, which the model reproduces to within 53 bytes;
@@ -19,12 +19,13 @@ Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the 
 - **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the proof **measured 60.2 KB at 100 bits and 79.7 KB at 128 bits (about 2.43M and 3.21M gas)**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
 - **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **113 KB (about 4.5M gas)**. That's over the limit at rates a browser prover can handle.
 - **Browser proving is the new constraint.** In Chrome on an M5 laptop, single-threaded, the 2^17 commitment at rate 1/64 takes 6.6–8.2 s (median, by grinding cap) and about 0.7 GB of memory. Today's whole UltraHonk joinsplit proves in 0.8 s single-threaded on the same laptop. Rate 1/32 with grinding capped at 20 bits halves both, to 3.4 s and 346 MB. Ten threads bring that to 0.7 s at 366 MB, so on a laptop the limit is now memory more than time. An iPhone 17 Pro Max takes 4.7 s on one thread, or 1.7 s on four with 482 MB. The proof grows to 87–88 KB: about 7% more gas than rate 1/64 at the same grinding cap, and about 10% more than at a 24-bit cap.
+- **On-chain cost is the calldata, as assumed.** A Solidity verifier for the commitment opening runs in **1.48–1.49M gas** at the recommended shape. That stays below the calldata floor, so the transaction is charged the floor, **3.54–3.56M gas**, with about 0.63M gas of execution to spare (see "On-chain verification").
 - **Recommendation:**
   - a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment;
   - at 128 bits, verify in **two transactions**, at **rate 1/32 with a 20-bit grinding cap**;
   - don't use the Spartan/R1CS route as it stands (see "Arithmetization").
 
-  A one-transaction verify only works up to about 100 bits, and only at rate 1/64 (about 86.4 KB, about 3.5M gas), which is the slower prover. At rate 1/32 the 100-bit verifier comes to about 94 KB, right at the limit.
+  A one-transaction verify only works up to about 100 bits, and only at rate 1/64 (about 86.4 KB, about 3.5M gas), which is the slower prover. At rate 1/32 with a 20-bit cap the 100-bit verifier comes to about 98 KB, over the limit.
 - **The field stays BN254's scalar field.** Our note commitments are Poseidon2 over that field, so moving to a small field (Goldilocks, BabyBear) would mean a new pool and new notes. The WHIR reference implementation supports this field directly.
 
 ## What was estimated
@@ -36,7 +37,7 @@ The model follows the soundness rules in the reference implementation (the Prove
 - **Round structure.** Each round has k sumcheck steps (3 field elements each) and out-of-domain samples, which come to 1 here because the field is large. It opens t queries, each one a leaf of 2^k field elements with a deduplicated Merkle multiproof. A new oracle is committed with the inverse rate up by k−1 bits (the "stepping" schedule). Grinding of up to the stated bits lowers the query count.
 - **Final round.** The last polynomial is sent in the clear, plus the final queries.
 - **Encoding.** Every field element and hash is 32 bytes (BN254 Fr, keccak).
-- **Gas.** 21,000 + 40 × proof bytes, the calldata floor the FRI spike measured. The floor binds whenever execution costs less than 24 gas per proof byte. The FRI verifier's execution came to about 1.6M–2.5M gas on 75–93 KB proofs, below that line. WHIR's verifier makes fewer queries, so the same should hold. That's an assumption until a Solidity verifier is measured.
+- **Gas.** 21,000 + 40 × proof bytes, the calldata floor the FRI spike measured. The floor binds whenever execution costs less than 24 gas per proof byte. The FRI verifier's execution came to about 1.6M–2.5M gas on 75–93 KB proofs, below that line. WHIR's verifier stays below it too, measured: see "On-chain verification".
 
 ## Results
 
@@ -77,7 +78,7 @@ Queries per round for WHIR k=3: 26, 20, 16, 13, 11 at 100 bits and 36, 27, 22, 1
 
 These rows use the modelled commitment size. At the measured shapes the model ran 0.3–0.9 KB high. Corrected, 2^17 is about 86.4 KB at 100 bits (fits) and 112.8 KB at 128 bits (doesn't), and 2^18 at 128 bits is about 125.1 KB. None of the one-tx answers change.
 
-Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here. The browser measurements below argue for 1/32. At that rate the model adds about 8 KB to each row above, so the 128-bit full verifier comes to about 121 KB (about 4.9M gas) over two transactions.
+Rates below 1/64 shrink proofs further (1/256 gives 72.9 KB for the 128-bit commitment alone). But the prover then works on a 2^25-element domain, which took 12 s and about 1 GB natively in the FRI spike. That doesn't suit a browser wallet, so rates are capped at 1/64 here. The browser measurements below argue for 1/32. At that rate, with a 20-bit cap, the 128-bit full verifier comes to about 126 KB (about 5.1M gas) over two transactions. *(Corrected 2026-12-19: this said 121 KB and 4.9M gas, which counted the larger commitment opening but not the larger selector opening.)*
 
 ## Browser proving
 
@@ -176,6 +177,41 @@ Not measured yet:
 - **The rest of the prover:** witness generation, the constraint-check sumchecks, and opening the selector commitment. A full proof will take longer than these numbers.
 - **Other devices.** Older iPhones, Android and Firefox. Older phones favour rate 1/16 if 1/32 is too slow or too large for them.
 
+## On-chain verification
+
+`contracts/src/spikes/WhirSpikeVerifier.sol` verifies one commitment opening. It's a spike: no constraint system, not audited, and not connected to any pool. Measured with forge (solc optimizer, no via-IR), with proof, point and value sent as calldata:
+
+| Shape (2^17, k=3) | Proof | Execution | Total without the floor | Floor, which is what's charged |
+|---|---|---|---|---|
+| **1/32, 20-bit cap, 128 bits** (3 inputs) | 87.5–88.1 KB | **1.48–1.49M** | 2.91–2.93M | **3.54–3.56M** |
+| 1/64, 24-bit cap, 128 bits | 80.0 KB | 1.34M | 2.65M | 3.24M |
+| 1/16, 20-bit cap, 128 bits | 97.3 KB (over the ~94 KB limit) | 1.66M | 3.24M | 3.92M |
+| 1/64, 20-bit cap, 100 bits | 63.9 KB | 1.09M | 2.14M | 2.59M |
+
+"Total without the floor" is 21,000 + 16 gas per nonzero byte (4 per zero byte) + execution. The chain charges the larger of the last two columns.
+
+What this shows:
+- **The gas estimates above hold.** Execution is 41–42% of the charge in every row, so proof size alone sets the price.
+- **About 0.63M gas of execution is already paid for** at the recommended shape. A constraint check that costs less than that adds only its calldata.
+- **Openings are nearly the whole proof.** Rows and Merkle siblings make up 85.1–85.7 KB of it; the transcript messages are 2.4 KB. Checking them takes about 13 gas per byte (12.6–15.0 by round), against the 24 at which execution would start to cost extra.
+- **Where execution goes,** approximately: Merkle paths 0.52M, reading and folding rows 0.33M, the query terms of the final check 0.20M, query points 0.14M, sorting queries 0.11M. The rest is mostly the transcript.
+- **Cheaper is possible, and wouldn't change the price.** The reference writes field elements little-endian, and swapping the bytes of each one costs about 0.18M in all. A big-endian encoding would avoid that.
+- **One compiler setting matters.** At the repo's 200 optimizer runs, solc rebuilds 32-byte constants inside the hot loops, which costs 24% more execution. This contract alone is compiled at 1,000,000 runs (`contracts/foundry.toml`); the bytecode of the others is unchanged.
+
+**These are not the same proofs as in the browser runs.** The reference's default transcript hash is TurboSHAKE128, which the EVM has no opcode for. `rust/whir-spike/sol-fixtures` runs the same reference prover with a keccak256 transcript, using the transcript library's own adapter, and checks every proof with the reference verifier. Query counts are unchanged and sizes match the browser runs' ranges, except that the one rate-1/16 proof is 0.7 KB above the largest of those five. The browser prover would need the same switch; its proving time with a keccak transcript hasn't been measured.
+
+Checks:
+- **Valid proofs:** accepted at all four shapes and at three small test shapes.
+- **Tampering:** every byte of two small proofs (13,080 and 3,240 bytes) was flipped one at a time, and every change was rejected. At the recommended shape a sample was flipped (every 31st transcript byte and every 1,021st opening byte), with the same result.
+- **Dishonest provers:** a proof of a false value, a final vector that differs from the committed one, and an all-zero vector are each rejected by the check meant to catch them.
+- **Missing checks:** 23 versions of the verifier, each with one check removed, all fail the test suite.
+- **A second measurement:** on a local node, the gas charged equals the floor exactly for all six proofs, and opcode traces of two of them give execution within 0.04% of the forge figures.
+
+Not done:
+- **A testnet transaction.** The FRI spike's testnet runs confirmed the same floor rule.
+- **The constraint check and the selector opening.**
+- **A security review.** The parameters come from the reference's derivation and are fixed when the contract is deployed. The contract doesn't judge whether they are secure.
+
 ## How far to trust the model
 
 - **Merkle openings, checked.** Run on the FRI spike's tree shapes and query counts, the multiproof model gives sibling counts within 1–2% of the measured proofs at every layer. Measured against modelled siblings at 100 bits: 456/454, 378/375, 306/298, 224/220, 152/142, 66/67. At 128 bits: 617/611, 497/502, 392/395, 289/287, 180/179, 76/78.
@@ -200,8 +236,7 @@ Not measured yet:
 - **Not checked yet:**
   - 2^18 at 100 bits and folding 4 at 2^17 (both model only);
   - how its joint opening of two commitments shares data;
-  - the real size of the constraint-check part;
-  - Solidity execution cost.
+  - the real size and Solidity execution cost of the constraint-check part.
 
   The selector-opening term is the roughest piece, and it is what decides one transaction or two.
 
@@ -213,16 +248,18 @@ Not measured yet:
 
 ## Two-transaction verification
 
-At 128 bits the proof is split in two:
-1. **First transaction.** Sends the commitments, sumcheck messages and out-of-domain answers. It replays Fiat–Shamir up to the query phase and stores one 32-byte hash of the transcript state.
-2. **Second transaction.** Sends the query openings. It checks them against that hash, finishes verification and runs the pool action.
+At 128 bits the proof is split after the first round. Sizes are for the recommended shape (rate 1/32, 20-bit cap):
+1. **First transaction, about 68 KB.** The constraint check (6.7 KB, estimated), the first round's messages, and the first round's openings of the witness (29.9 KB measured) and of the selectors (31.2 KB modelled). It stores one 32-byte hash of the verifier's state: the transcript, the running claim, the challenges and the query points so far.
+2. **Second transaction, about 60 KB.** That state again (about 2 KB), the remaining messages, and the openings of rounds two to five (55.4 KB measured). It checks the state against the stored hash, finishes verification and runs the pool action.
 
-Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 + 45,000 gas (under 2% at 4.6M). The relayer also has to handle a two-step flow, where the pool action happens only in the second transaction and the first can be safely abandoned. Each half stays well under 94 KB.
+*(Corrected 2026-12-19: this used to put every opening in the second transaction. Measured, that would be about 117 KB, over the ~94 KB limit.)*
+
+Overhead is one extra base fee, a fresh storage slot and the repeated state: roughly 0.15M gas, about 3%. The relayer also has to handle a two-step flow, where the pool action happens only in the second transaction and the first can be safely abandoned. Both halves should stay below the calldata floor: openings run at about 13 gas per byte against the 24 that would cost extra.
 
 ## Next steps
 
 1. **Other phones.** Measure an older iPhone and an Android phone at rates 1/32 and 1/16, with one reused worker. (One top-end iPhone is done: see "On a phone".)
-2. **Solidity WHIR verifier** for the commitment opening, measured with forge and on testnet as the FRI spike was, to confirm that execution stays under the calldata floor.
+2. **Solidity WHIR verifier on testnet.** Measured with forge (see "On-chain verification"); a testnet run like the FRI spike's is left.
 3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
 4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
 5. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused). Neither changes the conclusions today.
@@ -230,7 +267,7 @@ Overhead is about one extra base fee plus a fresh storage slot, roughly 21,000 +
 ## Reproduce
 
 ```bash
-python3 rust/whir-spike/estimate.py whir_estimates.json   # sweeps 2^16–2^20, 100/128 bits, rates 1/2–1/64, k = 3–6, grinding 16/20/24
+python3 rust/whir-spike/estimate.py whir_estimates.json   # sweeps 2^16–2^20, 100/128 bits, rates 1/2–1/64, k = 3–6, grinding 16/20/24; then the full-verifier rows and the two-transaction split
 ```
 
 The measured runs used the reference implementation (github.com/WizardOfMenlo/whir), built with `cargo build --release --bin main`:
@@ -243,3 +280,11 @@ The measured runs used the reference implementation (github.com/WizardOfMenlo/wh
 ```
 
 The browser and native runs, single-threaded and threaded: see [rust/whir-spike/wasm-bench/README.md](../../rust/whir-spike/wasm-bench/README.md). Raw results are in its `results/` folder.
+
+The Solidity verifier:
+
+```bash
+rust/whir-spike/sol-fixtures/run.sh                                        # proofs -> contracts/test/fixtures/whir-spike/
+cd contracts && forge test --match-path test/WhirSpikeVerifier.t.sol -vv   # gas table and rejection tests
+WHIR_SWEEP_STEP=1 forge test --match-path test/WhirSpikeVerifier.t.sol --match-test Tampering --gas-limit 1000000000000   # flips every byte of the small proofs
+```

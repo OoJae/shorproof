@@ -95,6 +95,19 @@ def estimate(n, r0, k, lam, pow_bits, k0=None, final_max=None):
     return dict(n=n, r0=r0, k=k, k0=k0, lam=lam, pow=pow_bits, bytes=round(total), kib=round(total/1024, 1),
                 gas_floor=21000 + 40 * round(total), one_tx=total <= 94000, hashes=round(hashes), rounds=rounds)
 
+CONSTRAINTS = 6690  # bytes, estimated: two sumchecks of about 14 rounds plus the column evaluations
+
+def full_verifier(n, r0, k, lam, pow_bits, selectors=18):
+    """The commitment opening plus the constraint check and a fixed 2^selectors commitment opened at the
+    first round's positions. The last two fields split it over two transactions after the first round."""
+    e = estimate(n, r0, k, lam, pow_bits)
+    q = e["rounds"][0]["queries"]
+    sel = round(B * (q * (1 << k) + multiproof_siblings(selectors - k + r0, q)))
+    total = e["bytes"] + sel + CONSTRAINTS
+    first = B + e["rounds"][0]["bytes"] + sel + CONSTRAINTS
+    return dict(commitment=e["bytes"], selectors=sel, total=total, gas_floor=21000 + 40 * total,
+                first_tx=first, second_tx=total - first)
+
 if __name__ == "__main__":
     out = []
     for n, lam, r0, k, p in itertools.product([16, 17, 18, 19, 20], [100, 128], [1, 2, 3, 4, 5, 6], [3, 4, 5, 6], [16, 20, 24]):
@@ -106,3 +119,7 @@ if __name__ == "__main__":
             print(f"n=2^{n} lam={lam}:")
             for e in best:
                 print(f"   r0=1/{2**e['r0']:<3} k={e['k']} pow={e['pow']:<2}  {e['kib']:6.1f} KiB  gas~{e['gas_floor']:,}  one_tx={e['one_tx']}  queries={[x['queries'] for x in e['rounds']]}")
+    print("full verifier (bytes), k=3:")
+    for n, r0, lam, p in [(17, 6, 100, 24), (17, 6, 110, 24), (17, 6, 128, 24), (18, 6, 100, 24), (18, 6, 128, 24),
+                          (17, 5, 100, 20), (17, 5, 128, 20)]:
+        print(f"   2^{n} rate 1/{2**r0} {lam} bits pow={p}: {full_verifier(n, r0, 3, lam, p)}")

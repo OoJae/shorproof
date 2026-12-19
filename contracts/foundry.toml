@@ -8,6 +8,10 @@ evm_version = "cancun"
 optimizer = true
 optimizer_runs = 200
 via_ir = false
+# The WHIR spike verifier is measured for execution gas. At 200 runs the compiler saves deployment size by
+# computing its 32-byte constants inside the hot loops, which costs 24% more gas (docs/spikes/WHIR.md).
+additional_compiler_profiles = [{ name = "hot", optimizer_runs = 1000000 }]
+compilation_restrictions = [{ paths = "src/spikes/WhirSpikeVerifier.sol", optimizer_runs = 1000000 }]
 # Robinhood Chain (ArbOS) allows 96 KB contracts (eth_estimateGas: "code size 98305 limit 98304").
 # Pool v2 is ~29 KB, so tests must use the chain's limit, not Ethereum's 24 KB.
 code_size_limit = 98304

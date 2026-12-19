@@ -1,0 +1,19 @@
+[package]
+name = "whir-sol-fixtures"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Spike: WHIR openings with a keccak256 transcript, exported as fixtures for contracts/src/spikes/WhirSpikeVerifier.sol (docs/spikes/WHIR.md)"
+publish = false
+
+[dependencies]
+# The WHIR reference implementation, at the commit measured in docs/spikes/WHIR.md.
+whir = { git = "https://github.com/WizardOfMenlo/whir", rev = "933192ec2f24bff41a6fd7712e367e98137c324a" }
+# The transcript crate WHIR uses. Its default sponge is TurboSHAKE128, which the EVM has no opcode for; its
+# `Hash` bridge runs the same transcript over any 32-byte digest, here Ethereum's keccak256.
+spongefish = "0.9.0"
+sha3 = "0.11"
+ark-ff = "0.6"
+
+[profile.release]
+opt-level = 3
