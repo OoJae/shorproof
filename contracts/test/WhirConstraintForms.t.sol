@@ -12,8 +12,8 @@ contract WhirConstraintFormsTest is Test {
         uint256[] rho;
         uint256 gamma;
         uint256 beta;
+        uint256 eta;
         uint256 phi;
-        uint256 constants;
     }
 
     function _deploy(string memory json) internal returns (WhirConstraintForms) {
@@ -34,24 +34,23 @@ contract WhirConstraintFormsTest is Test {
             vm.parseJsonUintArray(json, ".rho"),
             vm.parseJsonUint(json, ".gamma"),
             vm.parseJsonUint(json, ".beta"),
-            vm.parseJsonUint(json, ".phi"),
-            vm.parseJsonUint(json, ".constants")
+            vm.parseJsonUint(json, ".eta"),
+            vm.parseJsonUint(json, ".phi")
         );
         uint256 gasBefore = gasleft();
-        (uint256 phi, uint256 constants) = f.at(c.point, c.gamma, c.beta, c.rho);
+        uint256 phi = f.at(c.point, c.gamma, c.beta, c.eta, c.rho);
         console2.log(name, "gas", gasBefore - gasleft());
         assertEq(phi, c.phi, "phi");
-        assertEq(constants, c.constants, "constants");
         // Every input matters.
         for (uint256 i; i < c.rho.length; ++i) {
             c.rho[i] ^= 1;
-            (phi,) = f.at(c.point, c.gamma, c.beta, c.rho);
+            phi = f.at(c.point, c.gamma, c.beta, c.eta, c.rho);
             assertTrue(phi != c.phi, "rho");
             c.rho[i] ^= 1;
         }
         for (uint256 i; i < c.point.length; ++i) {
             c.point[i] ^= 1;
-            (phi,) = f.at(c.point, c.gamma, c.beta, c.rho);
+            phi = f.at(c.point, c.gamma, c.beta, c.eta, c.rho);
             assertTrue(phi != c.phi, "point");
             c.point[i] ^= 1;
         }

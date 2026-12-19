@@ -8,7 +8,7 @@ This spike asks whether WHIR, a newer hash-based polynomial commitment, gets 128
 
 > **Updated 2026-12-19: [CONSTRAINTS.md](CONSTRAINTS.md) replaces this page's recommendation.**
 > - **Every figure here is for WHIR without zero-knowledge.** Shorproof needs it, and this page didn't say so. The reference's zero-knowledge mode takes the recommended shape from 88 KB to 175 KB.
-> - **Our circuits fit in 2^14 values, not 2^17.** With a cheaper way to hide the witness, a 128-bit proof is about 72 KB and fits one transaction.
+> - **Our circuits fit in 2^14 values, not 2^17.** With a cheaper way to hide the witness, a 128-bit proof is about 72 KB and fits one transaction. A prover and a complete verifier for it now exist.
 >
 > The measurements below stand for the shapes they name. The full-verifier estimates, the two-transaction plan and the HyperPlonk recommendation are superseded.
 

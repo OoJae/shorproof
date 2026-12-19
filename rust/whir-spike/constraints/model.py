@@ -5,8 +5,9 @@ constraints, fills them with a real witness from `nargo execute`, checks every c
 constraint argument as prover and verifier. The WHIR opening is replaced by evaluating the vector directly.
 Seeded random challenges stand in for Fiat-Shamir: this checks the algebra, not the transcript.
 
-usage: model.py <poseidon2-bn254-t4.json> <circuit.acir> <witness.gz> <n: 14 or 15> [fixture.json]
-The last argument also writes the circuit's table for contracts/test/WhirConstraintForms.t.sol.
+usage: model.py <poseidon2-bn254-t4.json> <circuit.acir> <witness.gz> <n: 14 or 15> [fixture.json [circuit.json]]
+The last two arguments also write the circuit's table for contracts/test/WhirConstraintForms.t.sol, and the
+table with the steps that fill a witness for ../prover.
 """
 import gzip, json, random, re, sys
 from collections import Counter
@@ -17,7 +18,7 @@ SBOXES, WIDTH = 88, 4             # 8 full rounds x 4 + 56 partial; state width
 PAD_ROWS = 3                      # 3 rows x 16 = 48 random cells per Merkle column, at least one per query
 DUMMY_PRODUCTS = 4                # random product rows
 DUMMY_DIGITS = 256                # random base-4 digits
-ONE = -1                          # key of the constant term in an affine form
+ONE = -1                          # key of the constant term in an affine form: it stands for a cell fixed to 1
 
 
 # ---------------------------------------------------------------- Poseidon2 as linear maps between S-boxes
@@ -89,36 +90,39 @@ class System:
         self.env, self.mem = {}, {}
         self.cells = {}                       # (s, p) -> value
         self.products = []                    # (A, B, C): A*B = C
-        self.linear = []                      # (form, runs): form + sum over runs = 0
+        self.linear = []                      # (form, runs, value): form + sum over runs = value
+        self.steps = []                       # how a prover fills the cells from a circuit witness
         self.perms, self.next_glue, self.next_digit = 0, 0, 0
         self.ranged, self.bools, self.kinds, self.names = set(), set(), Counter(), {}
+        self.one = self.L.glue[0]             # the cell every constant multiplies; its row pins it to 1
+        self.cell(1, "one"); self.linear.append(({self.one: 1}, [], 1))
 
     # cells
     def value(self, a): return sum(v * (1 if c == ONE else self.cells[c]) for c, v in a.items()) % P
 
-    def cell(self, v):
+    def cell(self, v, *step):
         c = self.L.glue[self.next_glue]; self.next_glue += 1
-        self.cells[c] = v % P
+        self.cells[c] = v % P; self.steps.append((step[0], c, *step[1:]))
         return {c: 1}
 
     def get(self, w):
         if w not in self.env:
-            self.env[w] = self.cell(self.wit[w]); self.names[next(iter(self.env[w]))] = w
+            self.env[w] = self.cell(self.wit[w], "witness", w); self.names[next(iter(self.env[w]))] = w
         return self.env[w]
 
     def product(self, a, b, c): self.products.append((a, b, c))
     def zero(self, a, runs=()): 
-        if a or runs: self.linear.append((a, list(runs)))
+        if a or runs: self.linear.append((a, list(runs), 0))
 
     def define(self, w, a):
         if len(a) > 4:                        # keep the forms the verifier evaluates short
-            c = self.cell(self.value(a)); self.zero(add(a, c, -1)); a = c
+            c = self.cell(self.value(a), "linear", a); self.zero(add(a, c, -1)); a = c
         self.env[w] = a
 
     def times(self, a, b):
         if is_const(a): return scale(b, a.get(ONE, 0))
         if is_const(b): return scale(a, b.get(ONE, 0))
-        t = self.cell(self.value(a) * self.value(b)); self.product(a, b, t)
+        t = self.cell(self.value(a) * self.value(b), "product", a, b); self.product(a, b, t)
         return t
 
     def boolean(self, a):
@@ -180,6 +184,7 @@ class System:
                 self.cells[((start + j) // BLOCKS, (start + j) % BLOCKS)] = v & 3; v >>= 2
             self.next_digit, weight, left = start + size, weight * 4 ** size % P, left - size
         assert v == 0, "value out of range"
+        self.steps.append(("digits", a, [r[:2] for r in runs]))
         self.zero(a, runs)
 
     def permutation(self, ins, outs):
@@ -187,7 +192,7 @@ class System:
         vals = [self.value(a) for a in ins]
         for i, a in enumerate(ins):
             self.cells[(L.inp + i, p)] = vals[i]; self.zero(add(a, {(L.inp + i, p): 1}, -1))
-        self.block(p, vals)
+        self.block(p, vals); self.steps.append(("permutation", p, ins, outs))
         last = [{(L.box + SBOXES - 4 + i, p): 1} for i in range(4)]
         for w, row in zip(outs, [(5, 7, 1, 3), (4, 6, 1, 1), (1, 3, 5, 7), (1, 1, 4, 6)]):
             a = {}
@@ -205,7 +210,7 @@ class System:
         """One-hot selection vector for index i into an array of this length."""
         if len(arr) == 2:
             self.boolean(i); return [add(const(1), i, -1), i]
-        v = self.value(i); s = [self.cell(int(v == j)) for j in range(1, len(arr))]
+        v = self.value(i); s = [self.cell(int(v == j), "equals", i, j) for j in range(1, len(arr))]
         s.insert(0, {ONE: 1})
         for x in s[1:]: s[0] = add(s[0], x, -1)
         for x in s: self.boolean(x)
@@ -219,7 +224,8 @@ class System:
         l = l.split("//")[0].strip()
         if l.startswith("public parameters"):
             self.public = num(l)
-            for w in self.public: self.zero(add(self.get(w), const(self.wit[w]), -1))
+            assert len(self.linear) == 1      # the rows right after the fixed cell's
+            for w in self.public: self.linear.append((self.get(w), [], self.wit[w]))
         elif l.startswith("ASSERT"):
             self.kinds["assert"] += 1; self.assertion(*[x.strip() for x in l[6:].split("=", 1)])
         elif l.startswith("BLACKBOX::RANGE"):
@@ -252,10 +258,10 @@ class System:
         L = self.L
         self.used = dict(glue=self.next_glue, digits=self.next_digit, products=len(self.products))
         for _ in range(DUMMY_PRODUCTS):
-            a, b = self.cell(rng.randrange(P)), self.cell(rng.randrange(P)); self.product(a, b, self.cell(self.value(a) * self.value(b)))
+            a, b = self.cell(rng.randrange(P), "random"), self.cell(rng.randrange(P), "random"); self.product(a, b, self.cell(self.value(a) * self.value(b), "product", a, b))
         bits = lambda m: max(1, (m - 1).bit_length())
         self.rounds = max(14, 7 + bits(L.digit_rows), bits(len(self.products)))
-        self.mask = [self.cell(rng.randrange(P)) for _ in range(1 + 5 * self.rounds)]
+        self.mask = [self.cell(rng.randrange(P), "random") for _ in range(1 + 5 * self.rounds)]
         for j in range(self.next_digit, L.digit_rows * BLOCKS): self.cells[(j // BLOCKS, j % BLOCKS)] = rng.randrange(4)
         assert L.digit_rows * BLOCKS - self.next_digit >= DUMMY_DIGITS, "no room for dummy digits"
         for p in range(self.perms, BLOCKS):
@@ -299,8 +305,8 @@ def holds(S, W):
     if any(pow(x, 5, P) != y for x, y in zip(inn, out)): return "sbox"
     if any(digit_poly(d) for d in dig): return "digit"
     if any((x * y - z) % P for x, y, z in zip(a, b, c)): return "product"
-    for a, runs in S.linear:
-        t = sum(v * (1 if x == ONE else W[S.L.index(*x)]) for x, v in a.items())
+    for a, runs, value in S.linear:
+        t = -value + sum(v * (1 if x == ONE else W[S.L.index(*x)]) for x, v in a.items())
         for start, size, w in runs:
             t -= w * sum(W[S.L.index((start + j) // BLOCKS, (start + j) % BLOCKS)] * 4 ** j for j in range(size))
         if t % P: return "linear"
@@ -348,19 +354,20 @@ def argue(S, W, rng, R=None):
         r = ch(); point.append(r); claim = interpolate(ys, r); gdone = (gdone + gj(i, r)) % P
         T = [[(t[x] + r * (t[x + half] - t[x])) % P for x in range(half)] if l else t for t, l in zip(T, live)]
     ein, eout, ed, ea, eb, ec = [t[0] for t in T]; sent += 6
-    # the verifier solves for the mask's value, so that the sumcheck's last equation holds by construction
-    eg = (claim - (pow(ein, 5, P) - eout) - lam * digit_poly(ed) - lam * lam * (ea * eb - ec)) * pow(eta, -1, P) % P
+    # eta times the mask's value: the verifier solves for it, so the sumcheck's last equation holds by construction
+    eg = (claim - (pow(ein, 5, P) - eout) - lam * digit_poly(ed) - lam * lam * (ea * eb - ec)) % P
 
     # one linear claim <phi, W> = sigma for everything
     gam, beta = ch(), ch()
-    V = Forms(S, point, gam, beta, len(dig), len(a))
-    sigma = (sum(pow(gam, i, P) * v for i, v in enumerate([ein, eout, ed, ea, eb, ec, eg])) + V.constants) % P
+    V = Forms(S, point, gam, beta, eta, len(dig), len(a))
+    sigma = sum(pow(gam, i, P) * v for i, v in enumerate([ein, eout, ed, ea, eb, ec, eg]))
+    sigma += pow(gam, 7, P) * sum(pow(beta, i, P) * value for i, (_, _, value) in enumerate(S.linear))
     phi = V.dense()
     if R is None: R = [rng.randrange(P) for _ in W]
     sigmaR = sum(x * y for x, y in zip(phi, R)) % P; sent += 1
-    mu = ch()
-    combined = [(x + mu * y) % P for x, y in zip(W, R)]
-    ok = sum(x * y for x, y in zip(phi, combined)) % P == (sigma + mu * sigmaR) % P
+    r = ch()                                                          # WHIR's first folding challenge
+    combined = [((1 - r) * x + r * y) % P for x, y in zip(W, R)]
+    ok = sum(x * y for x, y in zip(phi, combined)) % P == ((1 - r) * sigma + r * sigmaR) % P
     # WHIR proves that claim and leaves phi's extension at a random point for the verifier
     rho = ch(n); t = eq_table(rho)
     assert sum(x * y for x, y in zip(phi, t)) % P == V.at(rho), "succinct form differs from the dense one"
@@ -369,34 +376,34 @@ def argue(S, W, rng, R=None):
 
 class Forms:
     """phi, the one weight vector everything reduces to: dense for the prover, succinct for the verifier."""
-    def __init__(self, S, point, gam, beta, nd, nm):
+    def __init__(self, S, point, gam, beta, eta, nd, nm):
         self.S, self.point, self.gam = S, point, gam
         n = len(point); self.rp, self.rk = point[n - 14:n - 7], point[n - 7:]
         self.rd, self.rm = point[n - (nd.bit_length() - 1):], point[n - (nm.bit_length() - 1):]
         self.beta = beta
         pos = S.pos
-        # constants on the right-hand side: round constants, and the constant terms of the sparse forms
+        self.sparse = Counter(); self.runs = []
+        # the round constants; like the constant terms of the sparse forms, they multiply the fixed cell
         ek = eq_table(self.rk); kappa = [0]
         pos.walk([0] * 4, lambda k, x: (kappa.__setitem__(0, (kappa[0] + ek[k] * x) % P), 0)[1])
-        self.constants = -kappa[0]
-        self.sparse = Counter(); self.runs = []
+        self._term(ONE, kappa[0])
         em = eq_table(self.rm)
         for i, row in enumerate(S.products):
             for j, form in enumerate(row):
                 for c, v in form.items(): self._term(c, v * em[i] * pow(gam, 3 + j, P))
         bp = pow(gam, 7, P)
-        for form, runs in S.linear:
+        for form, runs, _ in S.linear:
             for c, v in form.items(): self._term(c, v * bp)
             self.runs += [(start, size, -w * bp % P) for start, size, w in runs]
             bp = bp * beta % P
-        g6 = pow(gam, 6, P)
+        g6 = pow(gam, 6, P) * eta % P
         for i, c in enumerate(S.mask):
             x = 1 if i == 0 else pow(point[(i - 1) // 5], (i - 1) % 5 + 1, P)
             self._term(next(iter(c)), g6 * x)
 
     def _term(self, c, v):
-        if c == ONE: self.constants -= v
-        else: self.sparse[c] = (self.sparse[c] + v) % P
+        if c == ONE: c = self.S.one
+        self.sparse[c] = (self.sparse[c] + v) % P
 
     def dense(self):
         S, L = self.S, self.S.L; phi = [0] * (1 << L.n)
@@ -487,12 +494,12 @@ def load(poseidon, acir, witness, n):
         S.line(l)
     return S
 
-def export(S, rng, out):
+def export(S, rng, out, circuit=None):
     """The circuit's table as the contract stores it, one random evaluation point and the expected result."""
     L = S.L
-    point, gam, beta, rho = [rng.randrange(P) for _ in range(S.rounds)], rng.randrange(P), rng.randrange(P), [rng.randrange(P) for _ in range(L.n)]
+    point, gam, beta, eta, rho = [rng.randrange(P) for _ in range(S.rounds)], *[rng.randrange(P) for _ in range(3)], [rng.randrange(P) for _ in range(L.n)]
     logj, logm = (L.digit_rows - 1).bit_length(), max(1, (len(S.products) - 1).bit_length())
-    V = Forms(S, point, gam, beta, BLOCKS << logj, 1 << logm); phi = V.at(rho)
+    V = Forms(S, point, gam, beta, eta, BLOCKS << logj, 1 << logm); phi = V.at(rho)
     coefs, b = [1], bytearray()
     def coef(v):
         v %= P
@@ -505,17 +512,32 @@ def export(S, rng, out):
         for (s, p), v in cells: b.extend((s << 16 | p << 9 | coef(v)).to_bytes(3, "big"))
         return len(cells)
     entries = sum(form(f) for r in S.products for f in r)
-    for f, runs in S.linear:
+    for f, runs, _ in S.linear:
         entries += form(f); b.append(len(runs))
         for start, size, w in runs: b.extend(start.to_bytes(2, "big") + bytes([size.bit_length() - 1]) + coef(-w).to_bytes(2, "big"))
     masks = [c[0] * BLOCKS + c[1] for c in (next(iter(x)) for x in S.mask)]
     assert masks == list(range(masks[0], masks[0] + len(masks)))
     blob = b"".join(x.to_bytes(32, "big") for x in [S.pos.rc[r][i] for r, i in S.pos.boxes] + coefs) + bytes(b)
     h = lambda x: "0x%064x" % x
-    json.dump(dict(shape=[len(coefs), len(S.products), logm, len(S.linear), L.digit_rows, logj, L.box, L.inp, len(masks), masks[0]],
-                   diag=[h(x) for x in S.pos.diag], point=[h(x) for x in point], gamma=h(gam), beta=h(beta), rho=[h(x) for x in rho],
-                   phi=h(phi), constants=h(V.constants % P), table="0x" + blob.hex()), open(out, "w"), indent=0)
+    table = dict(shape=[len(coefs), len(S.products), logm, len(S.linear), L.digit_rows, logj, L.box, L.inp, len(masks), masks[0],
+                        S.one[0] * BLOCKS + S.one[1], len(S.public)],
+                 diag=[h(x) for x in S.pos.diag], table="0x" + blob.hex())
+    json.dump(dict(**table, point=[h(x) for x in point], gamma=h(gam), beta=h(beta), eta=h(eta), rho=[h(x) for x in rho], phi=h(phi)),
+              open(out, "w"), indent=0)
     print(f"  contract table: {entries} cell entries, {len(coefs)} coefficients, {len(blob)} bytes")
+    if circuit is None: return
+    # Steps in order, with cells as positions in the vector and forms as [cell, coefficient] pairs.
+    at = lambda c: L.index(*(S.one if c == ONE else c))
+    flat = lambda f: [[at(c), v if v < 1 << 31 else h(v)] for c, v in f.items()]
+    steps = []
+    for kind, *a in S.steps:
+        if kind == "digits": a = [flat(a[0]), a[1]]
+        elif kind == "permutation": a = [a[0], [flat(f) for f in a[1]], a[2]]
+        else: a = [at(a[0])] + [flat(x) if isinstance(x, dict) else x for x in a[1:]]
+        steps.append([kind, *a])
+    with open(circuit, "w") as f:
+        head = dict(n=L.n, **table, inputs=S.public, permutations=S.perms, digits=S.used["digits"])
+        f.write(json.dumps(head)[:-1] + ', "steps": [\n' + ",\n".join(json.dumps(x) for x in steps) + "\n]}\n")
 
 
 if __name__ == "__main__":
@@ -548,4 +570,4 @@ if __name__ == "__main__":
     for c in rng.sample(glue, 2) + others[:2]:
         i = S.L.index(*c); old = W[i]; W[i] = (old + 1) % P
         print("  argument on a changed cell:", "ACCEPTED" if argue(S, W, rng)[0] else "rejected", holds(S, W)); W[i] = old
-    if len(sys.argv) > 5: export(S, rng, sys.argv[5])
+    if len(sys.argv) > 5: export(S, rng, *sys.argv[5:])

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.30;
 
-/// @title WhirConstraintForms
+import {WhirField} from "./WhirField.sol";
+
+/// @title WhirForms
 /// @notice SPIKE ONLY, never wire into a pool. After the constraint argument of docs/spikes/CONSTRAINTS.md, every
 /// claim about the witness is one claim <phi, W> = sigma, where phi depends on the circuit and the challenges.
 /// WHIR leaves the verifier to evaluate phi at a random point. This contract does that from a table of the
-/// circuit, so no commitment to the circuit has to be opened. It measures what that costs, and has not been
-/// audited or optimised.
+/// circuit, so no commitment to the circuit has to be opened. It has not been audited or optimised.
 ///
 /// Cell (s, p) is row s of block p; a block holds one Poseidon2 permutation. The table, stored as contract code:
 /// 88 round constants, the coefficients, then the sparse forms (A, B, C of every product row, then the linear
 /// rows with their digit runs). rust/whir-spike/constraints/model.py writes it.
-contract WhirConstraintForms {
-    uint256 internal constant P =
-        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+///
+/// Constants multiply one cell that the first linear row fixes to 1. That keeps sigma, which the transcript needs
+/// before WHIR starts, independent of the table. The next rows are the public inputs.
+abstract contract WhirForms is WhirField {
     address internal immutable TABLE;
     // Poseidon2's internal matrix: all ones plus this diagonal.
     uint256 internal immutable D0;
@@ -21,7 +23,7 @@ contract WhirConstraintForms {
     uint256 internal immutable D2;
     uint256 internal immutable D3;
     /// 16 bits each: coefficients, product rows, log2 of them, linear rows, digit rows, log2 of them, first
-    /// S-box row, first input row, mask cells, first mask cell.
+    /// S-box row, first input row, mask cells, first mask cell, the cell fixed to 1, public inputs.
     uint256 internal immutable SHAPE;
 
     constructor(bytes memory blob, uint256[4] memory diag, uint256 shape) {
@@ -40,36 +42,20 @@ contract WhirConstraintForms {
         return (SHAPE >> (16 * i)) & 0xffff;
     }
 
-    /// eq(r[from..from+k], b) for every b in {0,1}^k, first coordinate most significant.
-    function _eq(uint256[] memory r, uint256 from, uint256 k) internal pure returns (uint256 w) {
-        assembly {
-            w := mload(0x40)
-            mstore(0x40, add(w, shl(add(k, 5), 1)))
-            mstore(w, 1)
-            let len := 32
-            r := add(add(r, 32), shl(5, from))
-            for { let j := 0 } lt(j, k) { j := add(j, 1) } {
-                let x := mload(add(r, shl(5, j)))
-                for { let e := len } e {} {
-                    e := sub(e, 32)
-                    let v := mload(add(w, e))
-                    let hi := mulmod(v, x, P)
-                    mstore(add(w, add(shl(1, e), 32)), hi)
-                    mstore(add(w, shl(1, e)), addmod(v, sub(P, hi), P))
-                }
-                len := shl(1, len)
-            }
-        }
-    }
-
-    /// eq(a[from..from+7], b).
-    function _pair(uint256[] memory a, uint256 from, uint256[] memory b) internal pure returns (uint256 acc) {
+    /// eq(a[0..7], b[0..7])
+    function _pair(uint256 a, uint256 b) internal pure returns (uint256 acc) {
         acc = 1;
-        for (uint256 i; i < 7; ++i) {
-            uint256 x = a[from + i];
-            uint256 y = b[i];
-            uint256 xy = mulmod(x, y, P);
-            acc = mulmod(acc, addmod(addmod(1, P - x, P), addmod(addmod(xy, xy, P), P - y, P), P), P);
+        assembly {
+            for { let i := 0 } lt(i, 224) { i := add(i, 32) } {
+                let x := mload(add(a, i))
+                let y := mload(add(b, i))
+                let xy := mulmod(x, y, P)
+                acc := mulmod(
+                    acc,
+                    addmod(addmod(1, sub(P, x), P), addmod(addmod(xy, xy, P), sub(P, y), P), P),
+                    P
+                )
+            }
         }
     }
 
@@ -81,46 +67,56 @@ contract WhirConstraintForms {
         uint256 es; // eq table over rows, at rho
         uint256 ek; // eq table over S-boxes, at the sumcheck point
         uint256 phi; // the result
-        uint256 k; // weighted sum of the constraints' constants
+        uint256 k; // what multiplies the cell fixed to 1
         uint256 g; // power of gamma
+        uint256 end; // just past the sumcheck point
+        uint256 rp; // the block's part of rho
     }
 
-    /// @param point the constraint sumcheck's challenges
-    /// @param gam combines the claims; beta combines the linear rows
-    /// @param rho the point WHIR ends at
-    /// @return phi's multilinear extension at rho, and what the constants add to the right-hand side
-    function at(uint256[] calldata point, uint256 gam, uint256 beta, uint256[] calldata rho)
-        external
+    /// phi's multilinear extension at rho.
+    /// @param point the constraint sumcheck's challenges, n words in memory
+    /// @param gam combines the claims; beta combines the linear rows; eta weighs the sumcheck's mask
+    /// @param rho the point WHIR ends at, `vars` words in memory
+    function _phi(uint256 point, uint256 n, uint256 gam, uint256 beta, uint256 eta, uint256 rho, uint256 vars)
+        internal
         view
-        returns (uint256, uint256)
+        returns (uint256)
     {
         M memory m;
-        uint256[] memory pt = point;
-        uint256[] memory rp = _split(m, rho);
+        m.end = point + 32 * n;
+        _split(m, rho, vars);
         _table(m);
-        m.ek = _eq(pt, pt.length - 7, 7);
-        _poseidon(m, _pair(pt, pt.length - 14, rp), gam);
-        _digits(m, pt, rp, mulmod(gam, gam, P));
-        m.g = mulmod(mulmod(gam, gam, P), gam, P);
-        _sparse(m, _eq(pt, pt.length - _f(2), _f(2)), gam, beta, rp);
-        return (m.phi, (2 * P - m.k) % P);
+        m.ek = _weights(m.end - 7 * 32, 7);
+        _poseidon(m, _pair(m.end - 14 * 32, m.rp), gam);
+        uint256 g = mulmod(gam, gam, P);
+        _digits(m, g);
+        m.g = mulmod(g, gam, P);
+        _sparse(m, _weights(m.end - 32 * _f(2), _f(2)), gam, beta);
+        _masks(m, point, mulmod(m.g, eta, P));
+        return addmod(m.phi, mulmod(m.k, _cell(m, _f(10)), P), P);
+    }
+
+    /// eq(rho, c) for cell c = 128 s + p.
+    function _cell(M memory m, uint256 c) internal pure returns (uint256) {
+        (uint256 es, uint256 ep) = (m.es, m.ep);
+        assembly {
+            es := mulmod(mload(add(es, shl(5, shr(7, c)))), mload(add(ep, shl(5, and(c, 127)))), P)
+        }
+        return es;
     }
 
     /// rho's bits: 3 of the block, the row, 4 of the block (the Merkle columns split on the first 3).
-    function _split(M memory m, uint256[] calldata rho) internal pure returns (uint256[] memory rp) {
-        rp = new uint256[](7);
-        uint256[] memory rs = new uint256[](rho.length - 7);
-        for (uint256 i; i < 3; ++i) {
-            rp[i] = rho[i];
+    function _split(M memory m, uint256 rho, uint256 vars) internal pure {
+        uint256 rp;
+        assembly {
+            rp := mload(0x40)
+            mstore(0x40, add(rp, 224))
+            mcopy(rp, rho, 96)
+            mcopy(add(rp, 96), add(rho, shl(5, sub(vars, 4))), 128)
         }
-        for (uint256 i; i < rs.length; ++i) {
-            rs[i] = rho[3 + i];
-        }
-        for (uint256 i; i < 4; ++i) {
-            rp[3 + i] = rho[3 + rs.length + i];
-        }
-        m.ep = _eq(rp, 0, 7);
-        m.es = _eq(rs, 0, rs.length);
+        m.rp = rp;
+        m.ep = _weights(rp, 7);
+        m.es = _weights(rho + 96, vars - 7);
     }
 
     function _table(M memory m) internal view {
@@ -195,24 +191,15 @@ contract WhirConstraintForms {
     }
 
     /// The digit rows, where every cell is 0, 1, 2 or 3.
-    function _digits(M memory m, uint256[] memory pt, uint256[] memory rp, uint256 w) internal view {
+    function _digits(M memory m, uint256 w) internal view {
         uint256 logJ = _f(5);
-        uint256 rows = _f(4);
-        uint256 n = pt.length;
-        uint256 t = _eq(pt, n - logJ, logJ);
-        uint256 es = m.es;
-        uint256 acc;
-        assembly {
-            for { let e := shl(5, rows) } e {} {
-                e := sub(e, 32)
-                acc := addmod(acc, mulmod(mload(add(t, e)), mload(add(es, e)), P), P)
-            }
-        }
-        m.phi = addmod(m.phi, mulmod(mulmod(w, _pair(pt, n - logJ - 7, rp), P), acc, P), P);
+        uint256 from = m.end - 32 * logJ;
+        uint256 acc = _inner(_weights(from, logJ), m.es, _f(4));
+        m.phi = addmod(m.phi, mulmod(mulmod(w, _pair(from - 7 * 32, m.rp), P), acc, P), P);
     }
 
     /// A value's base-4 digits, 2^k of them in an aligned run: the weights 4^j factor over the index bits.
-    function _run(uint256 x, uint256[] memory rp, uint256 es, uint256 start, uint256 k)
+    function _run(uint256 x, uint256 rp, uint256 es, uint256 start, uint256 k)
         internal
         pure
         returns (uint256)
@@ -221,7 +208,8 @@ contract WhirConstraintForms {
         assembly { x := mulmod(x, mload(add(es, shl(5, shr(7, start)))), P) }
         uint256 f = 4;
         for (uint256 b; b < 7; ++b) {
-            uint256 r = rp[6 - b];
+            uint256 r;
+            assembly { r := mload(add(rp, shl(5, sub(6, b)))) }
             uint256 y =
                 b < k ? addmod(1, mulmod(r, f - 1, P), P) : (p >> b) & 1 == 1 ? r : addmod(1, P - r, P);
             x = mulmod(x, y, P);
@@ -232,15 +220,14 @@ contract WhirConstraintForms {
         return x;
     }
 
-    function _sparse(M memory m, uint256 em, uint256 gam, uint256 beta, uint256[] memory rp) internal view {
+    function _sparse(M memory m, uint256 em, uint256 gam, uint256 beta) internal view {
         uint256 ptr = _products(m, em, gam);
         m.g = mulmod(m.g, m.g, P); // gamma^6
         uint256 w = mulmod(m.g, gam, P);
         for (uint256 i = _f(3); i != 0; --i) {
-            ptr = _runs(m, _form(m, ptr, w), w, rp);
+            ptr = _runs(m, _form(m, ptr, w), w);
             w = mulmod(w, beta, P);
         }
-        _masks(m);
     }
 
     function _products(M memory m, uint256 em, uint256 gam) internal view returns (uint256 ptr) {
@@ -257,7 +244,7 @@ contract WhirConstraintForms {
         }
     }
 
-    function _runs(M memory m, uint256 ptr, uint256 w, uint256[] memory rp) internal pure returns (uint256) {
+    function _runs(M memory m, uint256 ptr, uint256 w) internal pure returns (uint256) {
         uint256 runs;
         assembly {
             runs := byte(0, mload(ptr))
@@ -271,36 +258,25 @@ contract WhirConstraintForms {
                 ptr := add(ptr, 5)
                 c := mulmod(w, mload(add(c, shl(5, and(v, 0xffff)))), P)
             }
-            m.phi = addmod(m.phi, _run(c, rp, m.es, v >> 24, (v >> 16) & 0xff), P);
+            m.phi = addmod(m.phi, _run(c, m.rp, m.es, v >> 24, (v >> 16) & 0xff), P);
         }
         return ptr;
     }
 
     /// The sumcheck's mask polynomial: g0, then five coefficients per variable.
-    function _masks(M memory m) internal view {
+    function _masks(M memory m, uint256 point, uint256 w) internal view {
         uint256 cell = _f(9);
-        uint256 es = m.es;
-        uint256 ep = m.ep;
-        uint256 acc;
-        uint256 n = (_f(8) - 1) / 5;
-        uint256 g = m.g;
-        assembly {
-            function at_(c, s, p) -> v {
-                v := mulmod(mload(add(s, shl(5, shr(7, c)))), mload(add(p, shl(5, and(c, 127)))), P)
+        uint256 acc = _cell(m, cell);
+        for (; point != m.end; point += 32) {
+            uint256 x;
+            assembly { x := mload(point) }
+            uint256 y = 1;
+            for (uint256 e; e < 5; ++e) {
+                y = mulmod(y, x, P);
+                acc = addmod(acc, mulmod(y, _cell(m, ++cell), P), P);
             }
-            acc := at_(cell, es, ep)
-            for { let j := 0 } lt(j, n) { j := add(j, 1) } {
-                let x := calldataload(add(add(4, calldataload(4)), shl(5, add(j, 1))))
-                let y := 1
-                for { let e := 0 } lt(e, 5) { e := add(e, 1) } {
-                    cell := add(cell, 1)
-                    y := mulmod(y, x, P)
-                    acc := addmod(acc, mulmod(y, at_(cell, es, ep), P), P)
-                }
-            }
-            acc := mulmod(acc, g, P)
         }
-        m.phi = addmod(m.phi, acc, P);
+        m.phi = addmod(m.phi, mulmod(acc, w, P), P);
     }
 
     /// Read one sparse form, add its value times w, and return where the next one starts.
@@ -331,5 +307,27 @@ contract WhirConstraintForms {
         m.phi = addmod(m.phi, acc, P);
         if (k != 0) m.k = addmod(m.k, k, P);
         return ptr;
+    }
+}
+
+/// @title WhirConstraintForms
+/// @notice SPIKE ONLY. Evaluates a circuit's phi alone, to check it against the model and to measure it.
+contract WhirConstraintForms is WhirForms {
+    constructor(bytes memory blob, uint256[4] memory diag, uint256 shape) WhirForms(blob, diag, shape) {}
+
+    function at(uint256[] calldata point, uint256 gam, uint256 beta, uint256 eta, uint256[] calldata rho)
+        external
+        view
+        returns (uint256)
+    {
+        return _phi(_copy(point), point.length, gam, beta, eta, _copy(rho), rho.length);
+    }
+
+    function _copy(uint256[] calldata x) internal pure returns (uint256 ptr) {
+        assembly {
+            ptr := mload(0x40)
+            mstore(0x40, add(ptr, shl(5, x.length)))
+            calldatacopy(ptr, x.offset, shl(5, x.length))
+        }
     }
 }

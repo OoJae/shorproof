@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.30;
 
-/// @title WhirSpikeVerifier
-/// @notice SPIKE ONLY, never wire into a pool. It verifies WHIR openings of a committed multilinear
-/// polynomial at one point, to measure what a hash-based commitment opening costs on Robinhood Chain
-/// (docs/spikes/WHIR.md). There is no constraint system here, and it has not been audited.
+import {WhirField} from "./WhirField.sol";
+
+/// @title WhirOpening
+/// @notice SPIKE ONLY, never wire into a pool, and not audited. The part of a hash-based proof that opens a
+/// committed multilinear polynomial. WhirSpikeVerifier measures it alone (docs/spikes/WHIR.md), and
+/// WhirCircuitVerifier adds a circuit's constraints (docs/spikes/CONSTRAINTS.md).
 ///
 /// Written against the protocol of the WHIR reference implementation (github.com/WizardOfMenlo/whir,
 /// commit 933192ec) in standard, non-zero-knowledge mode:
@@ -25,9 +27,7 @@ pragma solidity ^0.8.30;
 ///
 /// The parameters are fixed at construction and nothing in a proof can change them, but the constructor does
 /// not judge their security: they have to come from the reference's parameter derivation.
-contract WhirSpikeVerifier {
-    uint256 internal constant P =
-        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+abstract contract WhirOpening is WhirField {
     /// 2^256 mod P.
     uint256 internal constant R =
         6350874878119819312338956282401532410528162663560392320966563075034087161851;
@@ -114,31 +114,26 @@ contract WhirSpikeVerifier {
         (C0, C1, C2, C3, C4, C5, C6) = (w[0], w[1], w[2], w[3], w[4], w[5], w[6]);
     }
 
-    /// @notice Reverts unless the proof shows that the polynomial behind `commitment` evaluates to `value`
-    /// at `point` (coordinates most significant first).
-    /// @return commitment the Merkle root the proof opens, its first 32 bytes. Callers must compare it with
-    /// the one they expect.
-    function verify(uint256[] calldata point, uint256 value, bytes calldata narg, bytes calldata hints)
-        external
+    /// Verify the opening of the commitment narg starts with, for the claim in s.sum. What's left is for the
+    /// caller to check: s.sum = vector * form, where `form` is the claimed linear form at the challenges s.r plus
+    /// _queryForms(s). Like the reference, this refuses vector = 0.
+    function _open(S memory s, bytes calldata narg, bytes calldata hints)
+        internal
         view
-        returns (bytes32 commitment)
+        returns (uint256 vector)
     {
-        if (point.length != VARIABLES || narg.length < 32) revert Malformed();
-        S memory s;
-        _begin(s, point, value, narg);
+        uint256 root;
         assembly {
-            commitment := calldataload(narg.offset)
+            root := calldataload(narg.offset)
             mstore(add(s, 0xa0), hints.offset) // s.hp
         }
-        s.root = uint256(commitment);
+        s.root = root;
         for (uint256 i; i < LAST; ++i) {
             _round(s, i);
         }
-        uint256 vector = _last(s);
+        vector = _last(s);
         if (s.np != _end(narg) || s.hp != _end(hints)) revert Malformed();
-        // The last sumcheck left sum = vector(r) * form(r). Like the reference, refuse vector(r) = 0.
-        uint256 form = addmod(_eq(point, s.r), _queryForms(s), P);
-        if (vector == 0 || mulmod(vector, form, P) != s.sum) revert FinalClaim();
+        if (vector == 0) revert FinalClaim();
     }
 
     function _end(bytes calldata b) internal pure returns (uint256 e) {
@@ -162,15 +157,13 @@ contract WhirSpikeVerifier {
 
     // ---------------------------------------------------------------- rounds
 
-    /// Absorb the session, the commitment and the claim, and draw the challenge that would combine several
-    /// claims. With a single claim its weight is 1, so only the draw matters.
-    function _begin(S memory s, uint256[] calldata point, uint256 value, bytes calldata narg) internal view {
-        uint256 n = point.length;
-        s.buf = _alloc(12 + narg.length / 32 + n);
+    /// Set the state up to read narg after the commitment. `words` is the room the transcript buffer needs for
+    /// data that isn't in narg.
+    function _start(S memory s, bytes calldata narg, uint256 words) internal view {
+        s.buf = _alloc(6 + narg.length / 32 + words);
         s.squeezed = _alloc(64);
-        s.r = _alloc(n);
+        s.r = _alloc(VARIABLES);
         s.groups = _alloc(3 * LAST + 1);
-        s.sum = value;
         uint256 off;
         assembly {
             off := narg.offset
@@ -179,40 +172,6 @@ contract WhirSpikeVerifier {
         }
         s.np = off + 32;
         s.mark = off + 32;
-        bytes memory head = abi.encodePacked(
-            SESSION,
-            bytes4(0), // length of the (empty) instance
-            bytes32(narg[:32]),
-            _le64(1), // number of linear forms
-            _le64(8 + 26 + 8 + 32 * n), // encoded length of the form
-            _le64(26),
-            "whir/multilinear-extension",
-            _le64(n)
-        );
-        uint256 at = s.buf + 168;
-        uint256 start = at;
-        assembly {
-            mcopy(at, add(head, 32), mload(head))
-            at := add(at, mload(head))
-        }
-        if (value >= P) revert NotInField();
-        for (uint256 i; i < n; ++i) {
-            uint256 x = point[i];
-            if (x >= P) revert NotInField();
-            x = _swap(x);
-            assembly {
-                mstore(at, x)
-                at := add(at, 32)
-            }
-        }
-        bytes8 one = _le64(1); // number of evaluations
-        value = _swap(value);
-        assembly {
-            mstore(at, one)
-            mstore(add(at, 8), value)
-            at := add(at, 40)
-        }
-        _hash(s, at - start, 64);
     }
 
     function _round(S memory s, uint256 i) internal view {
@@ -575,27 +534,6 @@ contract WhirSpikeVerifier {
 
     // ---------------------------------------------------------------- algebra
 
-    /// eq(r, b) for every b in {0,1}^k, first coordinate most significant.
-    function _weights(uint256 r, uint256 k) internal pure returns (uint256 w) {
-        w = _alloc(1 << k);
-        assembly {
-            mstore(w, 1)
-            let len := 32
-            for { let j := 0 } lt(j, k) { j := add(j, 1) } {
-                let x := mload(add(r, shl(5, j)))
-                // Split each entry in two, from the end so that nothing is overwritten early.
-                for { let e := len } e {} {
-                    e := sub(e, 32)
-                    let v := mload(add(w, e))
-                    let hi := mulmod(v, x, P)
-                    mstore(add(w, add(shl(1, e), 32)), hi)
-                    mstore(add(w, shl(1, e)), addmod(v, sub(P, hi), P))
-                }
-                len := shl(1, len)
-            }
-        }
-    }
-
     /// Σ gamma^(j+1) ys[j].
     function _batch(uint256 ys, uint256 n, uint256 gamma) internal pure returns (uint256 acc) {
         assembly {
@@ -619,21 +557,6 @@ contract WhirSpikeVerifier {
                 }
             }
             x := mload(v)
-        }
-    }
-
-    /// Π (z_j r_j + (1 - z_j)(1 - r_j)), the claimed form at the folding challenges.
-    function _eq(uint256[] calldata z, uint256 r) internal pure returns (uint256 acc) {
-        acc = 1;
-        assembly {
-            for { let j := 0 } lt(j, z.length) { j := add(j, 1) } {
-                let a := calldataload(add(z.offset, shl(5, j)))
-                let b := mload(add(r, shl(5, j)))
-                // 1 - a - b + 2ab
-                let ab := mulmod(a, b, P)
-                let t := addmod(addmod(ab, ab, P), addmod(1, sub(P, addmod(a, b, P)), P), P)
-                acc := mulmod(acc, t, P)
-            }
         }
     }
 
@@ -664,6 +587,89 @@ contract WhirSpikeVerifier {
                     acc := mulmod(addmod(acc, t, P), gamma, P)
                 }
                 total := addmod(total, acc, P)
+            }
+        }
+    }
+}
+
+/// @title WhirSpikeVerifier
+/// @notice SPIKE ONLY, never wire into a pool. It verifies WHIR openings of a committed multilinear
+/// polynomial at one point, to measure what a hash-based commitment opening costs on Robinhood Chain
+/// (docs/spikes/WHIR.md). There is no constraint system here, and it has not been audited.
+contract WhirSpikeVerifier is WhirOpening {
+    constructor(bytes32 session, Code[] memory codes) WhirOpening(session, codes) {}
+
+    /// @notice Reverts unless the proof shows that the polynomial behind `commitment` evaluates to `value`
+    /// at `point` (coordinates most significant first).
+    /// @return commitment the Merkle root the proof opens, its first 32 bytes. Callers must compare it with
+    /// the one they expect.
+    function verify(uint256[] calldata point, uint256 value, bytes calldata narg, bytes calldata hints)
+        external
+        view
+        returns (bytes32 commitment)
+    {
+        if (point.length != VARIABLES || narg.length < 32) revert Malformed();
+        S memory s;
+        _begin(s, point, value, narg);
+        uint256 vector = _open(s, narg, hints);
+        uint256 form = addmod(_eq(point, s.r), _queryForms(s), P);
+        if (mulmod(vector, form, P) != s.sum) revert FinalClaim();
+        commitment = bytes32(narg[:32]);
+    }
+
+    /// Absorb the session, the commitment and the claim, and draw the challenge that would combine several
+    /// claims. With a single claim its weight is 1, so only the draw matters.
+    function _begin(S memory s, uint256[] calldata point, uint256 value, bytes calldata narg) internal view {
+        uint256 n = point.length;
+        _start(s, narg, 6 + n);
+        s.sum = value;
+        bytes memory head = abi.encodePacked(
+            SESSION,
+            bytes4(0), // length of the (empty) instance
+            bytes32(narg[:32]),
+            _le64(1), // number of linear forms
+            _le64(8 + 26 + 8 + 32 * n), // encoded length of the form
+            _le64(26),
+            "whir/multilinear-extension",
+            _le64(n)
+        );
+        uint256 at = s.buf + 168;
+        uint256 start = at;
+        assembly {
+            mcopy(at, add(head, 32), mload(head))
+            at := add(at, mload(head))
+        }
+        if (value >= P) revert NotInField();
+        for (uint256 i; i < n; ++i) {
+            uint256 x = point[i];
+            if (x >= P) revert NotInField();
+            x = _swap(x);
+            assembly {
+                mstore(at, x)
+                at := add(at, 32)
+            }
+        }
+        bytes8 one = _le64(1); // number of evaluations
+        value = _swap(value);
+        assembly {
+            mstore(at, one)
+            mstore(add(at, 8), value)
+            at := add(at, 40)
+        }
+        _hash(s, at - start, 64);
+    }
+
+    /// Π (z_j r_j + (1 - z_j)(1 - r_j)), the claimed form at the folding challenges.
+    function _eq(uint256[] calldata z, uint256 r) internal pure returns (uint256 acc) {
+        acc = 1;
+        assembly {
+            for { let j := 0 } lt(j, z.length) { j := add(j, 1) } {
+                let a := calldataload(add(z.offset, shl(5, j)))
+                let b := mload(add(r, shl(5, j)))
+                // 1 - a - b + 2ab
+                let ab := mulmod(a, b, P)
+                let t := addmod(addmod(ab, ab, P), addmod(1, sub(P, addmod(a, b, P)), P), P)
+                acc := mulmod(acc, t, P)
             }
         }
     }

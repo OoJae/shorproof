@@ -12,8 +12,10 @@ via_ir = false
 # computing its 32-byte constants inside the hot loops, which costs 24% more gas (docs/spikes/WHIR.md).
 additional_compiler_profiles = [{ name = "hot", optimizer_runs = 1000000 }]
 compilation_restrictions = [
+  { paths = "src/spikes/WhirField.sol", optimizer_runs = 1000000 },
   { paths = "src/spikes/WhirSpikeVerifier.sol", optimizer_runs = 1000000 },
   { paths = "src/spikes/WhirConstraintForms.sol", optimizer_runs = 1000000 },
+  { paths = "src/spikes/WhirCircuitVerifier.sol", optimizer_runs = 1000000 },
 ]
 # Robinhood Chain (ArbOS) allows 96 KB contracts (eth_estimateGas: "code size 98305 limit 98304").
 # Pool v2 is ~29 KB, so tests must use the chain's limit, not Ethereum's 24 KB.

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.30;
 
 import {Test, console2} from "forge-std/Test.sol";
-import {WhirSpikeVerifier} from "../src/spikes/WhirSpikeVerifier.sol";
+import {WhirOpening, WhirSpikeVerifier} from "../src/spikes/WhirSpikeVerifier.sol";
 
 /// Spike: WHIR openings made by the reference prover (docs/spikes/WHIR.md). Regenerate the fixtures with
 /// rust/whir-spike/sol-fixtures/run.sh.
@@ -37,10 +37,10 @@ contract WhirSpikeVerifierTest is Test {
         string memory json = vm.readFile(string.concat("test/fixtures/whir-spike/", name, ".json"));
         uint256 n;
         while (vm.keyExistsJson(json, string.concat(".codes[", vm.toString(n), "]"))) ++n;
-        WhirSpikeVerifier.Code[] memory codes = new WhirSpikeVerifier.Code[](n);
+        WhirOpening.Code[] memory codes = new WhirOpening.Code[](n);
         for (uint256 i; i < n; ++i) {
             string memory at = string.concat(".codes[", vm.toString(i), "].");
-            codes[i] = WhirSpikeVerifier.Code({
+            codes[i] = WhirOpening.Code({
                 logDomain: uint8(vm.parseJsonUint(json, string.concat(at, "logDomain"))),
                 logMessage: uint8(vm.parseJsonUint(json, string.concat(at, "logMessage"))),
                 fold: uint8(vm.parseJsonUint(json, string.concat(at, "fold"))),
@@ -193,24 +193,24 @@ contract WhirSpikeVerifierTest is Test {
         _accepts(f);
         // Root, then the first step's two coefficients, then its nonce.
         f.narg[96] ^= 0x01;
-        _rejectsWith(f, abi.encodeWithSelector(WhirSpikeVerifier.Grinding.selector));
+        _rejectsWith(f, abi.encodeWithSelector(WhirOpening.Grinding.selector));
     }
 
     // ---------------------------------------------------------------- dishonest provers
 
     /// Every hash, nonce and opening is in order, only the claimed value is wrong.
     function test_rejectsFalseValue() public {
-        _rejectsWith(_load("tiny_bad_value"), abi.encodeWithSelector(WhirSpikeVerifier.FinalClaim.selector));
+        _rejectsWith(_load("tiny_bad_value"), abi.encodeWithSelector(WhirOpening.FinalClaim.selector));
     }
 
     /// The prover commits to one vector and argues, consistently, about another.
     function test_rejectsVectorThatWasNotCommitted() public {
-        _rejectsWith(_load("flat_bad_vector"), abi.encodeWithSelector(WhirSpikeVerifier.FinalVector.selector));
+        _rejectsWith(_load("flat_bad_vector"), abi.encodeWithSelector(WhirOpening.FinalVector.selector));
     }
 
     /// The reference rejects a vector whose extension is zero at the last point, so this does too.
     function test_rejectsZeroVector() public {
-        _rejectsWith(_load("flat_zero"), abi.encodeWithSelector(WhirSpikeVerifier.FinalClaim.selector));
+        _rejectsWith(_load("flat_zero"), abi.encodeWithSelector(WhirOpening.FinalClaim.selector));
     }
 
     // ---------------------------------------------------------------- tampering
@@ -242,14 +242,14 @@ contract WhirSpikeVerifierTest is Test {
     function test_tamperedHints_failAtTheirRoot() public {
         Fixture memory f = _load(RECOMMENDED);
         f.hints[0] ^= 0x01;
-        _rejectsWith(f, abi.encodeWithSelector(WhirSpikeVerifier.MerkleRoot.selector, 0));
+        _rejectsWith(f, abi.encodeWithSelector(WhirOpening.MerkleRoot.selector, 0));
         f.hints[0] ^= 0x01;
         uint256 firstSibling = 45 * 8 * 32;
         f.hints[firstSibling] ^= 0x01;
-        _rejectsWith(f, abi.encodeWithSelector(WhirSpikeVerifier.MerkleRoot.selector, 0));
+        _rejectsWith(f, abi.encodeWithSelector(WhirOpening.MerkleRoot.selector, 0));
         f.hints[firstSibling] ^= 0x01;
         f.hints[f.hints.length - 1] ^= 0x01;
-        _rejectsWith(f, abi.encodeWithSelector(WhirSpikeVerifier.MerkleRoot.selector, 4));
+        _rejectsWith(f, abi.encodeWithSelector(WhirOpening.MerkleRoot.selector, 4));
     }
 
     /// Queries are drawn with replacement. When a row comes up twice, both copies must be the committed one:
@@ -265,7 +265,7 @@ contract WhirSpikeVerifierTest is Test {
         }
         assertEq(a, b, "queries 3 and 11 of the first code hit the same row");
         _accepts(f);
-        bytes memory err = abi.encodeWithSelector(WhirSpikeVerifier.MerkleRoot.selector, 0);
+        bytes memory err = abi.encodeWithSelector(WhirOpening.MerkleRoot.selector, 0);
         f.hints[3 * 256] ^= 0x01;
         _rejectsWith(f, err);
         f.hints[3 * 256] ^= 0x01;
@@ -312,8 +312,8 @@ contract WhirSpikeVerifierTest is Test {
     function test_rejectsOtherParameters() public {
         Fixture memory f = _load("tiny");
         Fixture memory other = _load("tiny");
-        WhirSpikeVerifier.Code[] memory codes = new WhirSpikeVerifier.Code[](1);
-        codes[0] = WhirSpikeVerifier.Code(14, 9, 0, 20, 0, type(uint64).max, type(uint64).max);
+        WhirOpening.Code[] memory codes = new WhirOpening.Code[](1);
+        codes[0] = WhirOpening.Code(14, 9, 0, 20, 0, type(uint64).max, type(uint64).max);
         other.v = new WhirSpikeVerifier(bytes32(0), codes);
         _rejects(other, "one unfolded code");
         _accepts(f);
@@ -345,7 +345,7 @@ contract WhirSpikeVerifierTest is Test {
         f.hints = hints;
         uint256[] memory point = f.point;
         f.point = new uint256[](point.length - 1);
-        _rejectsWith(f, abi.encodeWithSelector(WhirSpikeVerifier.Malformed.selector));
+        _rejectsWith(f, abi.encodeWithSelector(WhirOpening.Malformed.selector));
         f.point = point;
         _accepts(f);
     }
@@ -353,7 +353,7 @@ contract WhirSpikeVerifierTest is Test {
     /// x and x + P are the same field element. Only the reduced form is accepted, everywhere.
     function test_rejectsNonCanonicalElements() public {
         Fixture memory f = _load("flat");
-        bytes memory err = abi.encodeWithSelector(WhirSpikeVerifier.NotInField.selector);
+        bytes memory err = abi.encodeWithSelector(WhirOpening.NotInField.selector);
         f.value += P;
         _rejectsWith(f, err);
         f.value -= P;
@@ -392,23 +392,23 @@ contract WhirSpikeVerifierTest is Test {
     }
 
     /// External, so that a reverting constructor does not end the test that expects it.
-    function deploy(WhirSpikeVerifier.Code[] memory codes) external {
+    function deploy(WhirOpening.Code[] memory codes) external {
         new WhirSpikeVerifier(0, codes);
     }
 
-    function _deploys(WhirSpikeVerifier.Code[] memory codes) internal returns (bool ok) {
+    function _deploys(WhirOpening.Code[] memory codes) internal returns (bool ok) {
         bytes memory ret;
         (ok, ret) = address(this).call(abi.encodeCall(this.deploy, (codes)));
-        if (!ok) assertEq(ret, abi.encodeWithSelector(WhirSpikeVerifier.BadParameters.selector));
+        if (!ok) assertEq(ret, abi.encodeWithSelector(WhirOpening.BadParameters.selector));
     }
 
     function test_constructorRejectsInconsistentCodes() public {
         uint64 max = type(uint64).max;
-        assertFalse(_deploys(new WhirSpikeVerifier.Code[](0)), "no codes");
-        assertFalse(_deploys(new WhirSpikeVerifier.Code[](8)), "too many codes");
-        WhirSpikeVerifier.Code[] memory codes = new WhirSpikeVerifier.Code[](2);
-        codes[0] = WhirSpikeVerifier.Code(8, 6, 3, 20, 1, max, max);
-        codes[1] = WhirSpikeVerifier.Code(9, 6, 0, 7, 0, max, max);
+        assertFalse(_deploys(new WhirOpening.Code[](0)), "no codes");
+        assertFalse(_deploys(new WhirOpening.Code[](8)), "too many codes");
+        WhirOpening.Code[] memory codes = new WhirOpening.Code[](2);
+        codes[0] = WhirOpening.Code(8, 6, 3, 20, 1, max, max);
+        codes[1] = WhirOpening.Code(9, 6, 0, 7, 0, max, max);
         assertTrue(_deploys(codes), "consistent");
         codes[1].logMessage = 3;
         assertFalse(_deploys(codes), "sizes that do not follow");

@@ -1,21 +1,21 @@
-# Design: a constraint system for hash-based Shorproof proofs (2026-12-19)
+# Hash-based proofs of the Shorproof circuits (2026-12-19)
 
-[WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This is a design for the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what the verifier pays for it.
+[WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This page covers the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what a complete proof costs.
 
-**Status: a design, checked by an executable model. There is no prover and no complete verifier yet.**
-- **Measured:** WHIR proof sizes, WHIR verification gas, and the gas to evaluate each circuit's fixed part.
-- **Checked by the model** on all four circuits with real witnesses: every constraint holds, and the argument's algebra is right.
-- **Not done:** Fiat–Shamir for the constraint part, a security review, and a review of the zero-knowledge argument by a cryptographer.
+**Status: working in a spike. A native prover makes complete proofs of all four circuits, and a Solidity verifier checks them.**
+- **Measured:** proof sizes, verification gas in forge, proving time on a laptop, and a whole private transfer through the real `Pool` contract in a local test.
+- **Checked:** every honest proof is accepted, and 19 kinds of dishonest proof are rejected (see "What has been checked").
+- **Not done:** any transaction on testnet, proving in a browser or on a phone, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
 
 ## Short answer
 
+- **A complete 128-bit proof of a private transfer is about 72 KB,** so it fits in one transaction (the limit is about 94 KB). It uses no elliptic curves, only keccak.
+- **It costs about what today's proof costs.** The same transfer through the pool takes **4.63M gas** in forge. Real transfers on testnet use 4.64M today.
+- **Proving takes about 0.3 s natively on a 10-core laptop,** and 0.94 s on one thread. Browser and phone times haven't been measured.
 - **Our circuits are much smaller than we assumed.** WHIR.md took UltraHonk's shape, about 2^17 values. Laid out directly, joinsplit, swap and order each fit in **2^14 values** and batch in 2^15.
-- **The earlier figures left out zero-knowledge.** Every size, gas and proving figure in WHIR.md is for WHIR without hiding, which Shorproof can't use. The reference's zero-knowledge mode roughly doubles the proof: 175 KB instead of 88 KB at the shape WHIR.md recommended.
-- **At 2^14, hiding can be cheap.** Committing a random twin next to the witness, and opening a random combination of the two, gives a **72.0 KB** proof at 128 bits with rate 1/64. That includes the constraint argument.
-- **So one transaction is enough.** 72.0 KB is under the ~94 KB limit, which replaces the two-transaction plan.
-- **No commitment to the circuit.** The verifier evaluates the circuit's fixed part itself, which removes the roughly 31 KB selector opening. It costs **1.21M gas** for joinsplit, unoptimised.
-- **Total cost is about today's.** A private transfer comes to about 4.7M gas, against 4.64M now. Execution, not proof size, sets that price, so a faster verifier would lower it.
-- **Batch isn't solved.** Its fixed part costs 5.3M gas, about 9.4M in total, against 4.87M today.
+- **Hiding can be cheap at that size.** Committing a random twin next to the witness costs about 8 KB. The reference's own zero-knowledge mode would cost 71 KB. (WHIR.md's figures left zero-knowledge out.)
+- **No commitment to the circuit.** The verifier evaluates the circuit's fixed part itself, for 1.20M gas, which removes a roughly 31 KB opening.
+- **Batch isn't solved.** Verifying one costs 7.90M gas, more than twice a joinsplit.
 
 ## What the circuits contain
 
@@ -26,9 +26,9 @@ Noir compiles all four circuits to four kinds of operation: Poseidon2 permutatio
 | Permutations, as compiled today | 154 | 163 | 166 | 96 |
 | Permutations with the Merkle change | **90** | **99** | **102** | 96 |
 | Range-check digits (base 4) | 448 | 1,744 | 2,192 | 16,448 |
-| Other cells | 369 | 477 | 489 | 1,560 |
+| Other cells | 370 | 478 | 490 | 1,561 |
 | Product rows | 209 | 290 | 295 | 1,507 |
-| Linear rows | 456 | 557 | 580 | 921 |
+| Linear rows | 457 | 558 | 581 | 922 |
 | Vector size | 2^14 | 2^14 | 2^14 | 2^15 |
 
 **The Merkle change.** `compute_root` hashes both branches of an `if` at every level, so half of the Merkle hashing is wasted. Choosing the two inputs first and hashing once removes 64 permutations from three of the circuits. The patch is in `rust/whir-spike/constraints/merkle.patch`, and all 75 circuit tests pass with it. It isn't applied to `circuits/`: it would change the verification keys of the testnet pools, and UltraHonk gains nothing, because 9,772 gates round up to the same 2^14 as 14,446.
@@ -40,7 +40,7 @@ The witness is one vector of 2^14 field elements, seen as 128 blocks of 128 cell
 | Rows | Cells | Use |
 |---|---|---|
 | 0–23 | 3,072 | base-4 digits for range checks |
-| 24–31, 124 | 1,152 | everything else: inputs, products, sumcheck masks |
+| 24–31, 124 | 1,152 | everything else: inputs, products, sumcheck masks, and one cell fixed to 1 |
 | 32–119 | 11,264 | the 88 S-box outputs of each block's permutation |
 | 120–123 | 512 | each permutation's input state |
 | 125–127 | 384 | random padding |
@@ -55,12 +55,30 @@ Only S-box outputs are stored, because everything else in Poseidon2 is linear: 8
    - digits: `d(d−1)(d−2)(d−3) = 0`;
    - products: `A·B = C`, where A, B and C are short linear forms.
 3. **Reduce to one linear claim.** The sumcheck ends with six values, each a linear form of W. Those, the linear rows and the mask combine into a single claim ⟨φ, W⟩ = σ.
-4. **Open.** The prover sends ⟨φ, R⟩. The verifier draws μ, and WHIR proves ⟨φ, W + μR⟩ = σ + μ⟨φ, R⟩.
+4. **Open.** The prover sends σ′ = ⟨φ, R⟩, and WHIR proves both claims. Its first folding challenge r turns W into (1−r)W + rR, so everything it does after that is about a vector that R randomises.
 5. **Final check.** WHIR leaves the verifier to evaluate φ at one random point. The contract computes that from the circuit's table.
 
-Steps 2–4 send 78 field elements, 2,496 bytes (batch: 83, 2,656 bytes). Public inputs enter as linear rows.
+Steps 2–4 send 78 field elements, 2,496 bytes (batch: 83, 2,656 bytes).
 
-**Why no commitment to the circuit is needed.** The S-box family is the same in all 128 blocks, so its part of φ costs one pass over Poseidon2's linear layers however many permutations there are. A run of digits has a closed form. Only the wiring is irregular: 2,214 table entries for joinsplit. UltraHonk-style selectors are 2^18 values with no such structure, which is why they have to be committed.
+In transcript order, with every message absorbed before the challenge that follows it:
+
+| Prover sends | Verifier draws |
+|---|---|
+| the statement (circuit digest, public inputs) and the Merkle root | τ (one per round), λ |
+| G, the mask's sum | η |
+| each round: coefficients 1 to 5 of a degree-5 polynomial | the next coordinate |
+| the six values | γ, β |
+| σ′ | x, which batches WHIR's two claims |
+| the WHIR opening | WHIR's own challenges |
+
+Three details that matter for the contract:
+- **Public inputs are rows with a known value,** right after the row that fixes one cell to 1. The contract refuses inputs at or above the field's modulus. Otherwise a nullifier would have a second spelling, and a note could be spent twice.
+- **Every constant multiplies the cell fixed to 1.** σ then doesn't depend on the circuit's table, so the contract can work it out before WHIR starts and read the table only once.
+- **The mask's value is never sent.** The contract works out the value that makes the sumcheck's last equation true and asks WHIR for that.
+
+**Why no commitment to the circuit is needed.** The S-box family is the same in all 128 blocks, so its part of φ costs one pass over Poseidon2's linear layers however many permutations there are. A run of digits has a closed form. Only the wiring is irregular: 2,215 table entries for joinsplit. UltraHonk-style selectors are 2^18 values with no such structure, which is why they have to be committed.
+
+**Soundness.** The constraint argument adds almost nothing to WHIR's error. A prover can be bound to at most 2^9.3 candidate witnesses (the reference's list bound for the first code at rate 1/64), and the argument's polynomials have total degree about 550. Over a 254-bit field that's an error of about 2^-235. The 128 bits are WHIR's. This count is ours and hasn't been reviewed.
 
 ## Zero-knowledge
 
@@ -74,8 +92,8 @@ The reference's mode hides each round with its own mask. The masks get a commitm
 
 These are the openings alone; the constraint argument adds 2.5 KB.
 
-The twin works because W + μR is uniformly random whatever W is, so everything WHIR does after step 4 says nothing about W. What's left to hide:
-- **Opened rows of W.** Each of the 8 Merkle columns ends in 48 random cells at consecutive positions, more than the 37–45 queries. That makes the opened values uniformly random.
+The twin works because (1−r)W + rR is uniformly random whatever W is, so everything WHIR does after step 4 says nothing about W. What's left to hide:
+- **Opened rows of W.** Each of the 8 Merkle columns ends in 48 random cells at consecutive positions, more than the 37–45 queries. That makes the opened values uniformly random. The prover refuses parameters with more queries than that.
 - **Sumcheck messages.** They are masked by a random polynomial whose 71 coefficients sit in W.
 - **The six final values.** The randomly filled blocks, digits and product rows are there to make them close to uniform.
 
@@ -83,47 +101,73 @@ The twin works because W + μR is uniformly random whatever W is, so everything 
 
 ## Measured cost
 
-All at 128 bits with a 20-bit grinding cap. The security level is the same as in WHIR.md: 128 classical bits, roughly half that against a quantum attacker.
+All at 128 bits, rate 1/64, with a 20-bit grinding cap. The security level is the same as in WHIR.md: 128 classical bits, roughly half that against a quantum attacker.
 
-| | Proof | WHIR verification | Fixed part of the circuit |
+**Complete proofs,** made by `rust/whir-spike/prover` and checked by `contracts/src/spikes/WhirCircuitVerifier.sol` in forge:
+
+| | Proof | Verifier execution | Transaction that only verifies |
 |---|---|---|---|
-| Joinsplit, rate 1/64 | 72.0 KB | 1.13M | **1.21M** |
-| Swap, rate 1/64 | 72.0 KB | 1.13M | 1.64M |
-| Order, rate 1/64 | 72.0 KB | 1.13M | 1.69M |
-| Batch, rate 1/64 | 83.3 KB | 1.26M | 5.31M |
-| Joinsplit, rate 1/32 | 77.8 KB | 1.23M | 1.21M |
+| Joinsplit | 72.8 KB | 2.45M | **3.63M** |
+| Joinsplit, another transfer | 72.1 KB | 2.44M | 3.61M |
+| Swap | 72.4 KB | 2.85M | 4.03M |
+| Order | 71.8 KB | 2.89M | 4.07M |
+| Batch | 83.8 KB | 6.53M | 7.90M |
 
-How these were measured:
-- **Proof size:** the reference prover on a vector twice as long whose first fold is one larger, which has the same layout as a witness with its twin, plus the argument's messages.
-- **WHIR verification:** the spike verifier on those proofs, in forge.
-- **Fixed part:** `contracts/src/spikes/WhirConstraintForms.sol`, which gives the same values as the model on all four circuits.
+- Proof size varies with which rows are opened. Over 50 joinsplit proofs it ran from 71.0 to 72.7 KB, with a median of 71.9 KB.
+- Of joinsplit's 2.45M, WHIR takes 1.13M, the circuit's fixed part 1.20M, and the rest of the argument about 0.12M.
+- Today's UltraHonk verifier used 3.64M in the same kind of transaction on testnet ([PHASE0.md](PHASE0.md)).
 
-**A whole private transfer,** rate 1/64:
+**A whole private transfer.** `contracts/test/WhirPool.t.sol` runs the real `Pool` contract on one transfer, a partial unshield with a relayer fee, with a hash-based proof in place of the UltraHonk one:
 
-| Part | Gas | |
+| Part | Gas |
+|---|---|
+| Base fee and calldata | 1.19M |
+| Verifier | 2.45M |
+| The pool's own work | 1.00M |
+| **Total** | **4.63M** |
+
+Today's transfers use 4.64M on testnet. In forge the same transfer with its UltraHonk proof takes only 3.46M, because Robinhood Chain charges 1.16M more than a local EVM for that verifier's elliptic-curve operations ([PHASE0.md](PHASE0.md)). The hash-based verifier uses none of those. WHIR.md's verifier cost exactly the same on testnet as in forge, so we expect 4.63M to hold there too, but it hasn't been measured.
+
+Adding the rest of today's transactions to the verifier's cost, a swap would come to about 5.3M (4.87M today), an order to 5.0M (4.57M) and a batch to 9.1M (4.87M). These three are estimates.
+
+The calldata floor for a joinsplit proof is 2.94M, so execution sets the price, not proof size. The two rates compared before building:
+
+| | Opening | WHIR verification |
 |---|---|---|
-| Base fee and calldata | 1.18M | measured, plus the argument's 2.5 KB |
-| WHIR verification | 1.13M | measured |
-| Fixed part of the circuit | 1.21M | measured, unoptimised |
-| Sumcheck rounds and transcript | ~0.05M | estimated |
-| The pool's own work | ~1.15M | today's 4.64M minus the 3.49M verifier |
-| **Total** | **~4.7M** | today: 4.64M |
+| 2^14 witness with its twin, rate 1/64 | 69.5 KB | 1.13M |
+| 2^14 witness with its twin, rate 1/32 | 75.3 KB | 1.23M |
 
-The calldata floor for this proof is about 2.9M, so it no longer sets the price. On the same basis swap comes to about 5.4M (4.87M today), order to 5.1M (4.57M) and batch to 9.4M (4.87M).
+**Where to save gas.** 55% of joinsplit's table entries describe 64 identical Merkle levels. Treating them as one uniform rule, like the S-boxes, should remove about half of the fixed part's cost (estimated), which would bring a transfer to about 4.0M. Batch repeats a few patterns many times and needs the same treatment before it's usable.
 
-**Where to save gas.** 55% of joinsplit's table entries describe 64 identical Merkle levels. Treating them as one uniform rule, like the S-boxes, should remove about half of the fixed part's cost (estimated), which would bring a transfer to about 4.1M. Batch repeats a few patterns many times and needs the same treatment before it's usable.
+**Proving time.** The native prover on an Apple M5 laptop (10 cores), median and range of 25 proofs:
 
-**Proving time.** One native thread takes 0.75 s for a 2^15 vector at rate 1/64, against 1.8 s for WHIR.md's recommended shape. That covers the commitment and opening only. In the browser, earlier runs were about twice as slow as native on one thread. Not measured at this size.
+| | 10 threads | 1 thread | Memory |
+|---|---|---|---|
+| Joinsplit | 0.30 s [0.18–0.42] | 0.94 s [0.72–1.20] | 282 MB |
+| Swap | 0.26 s [0.19–0.39] | not timed | 282 MB |
+| Order | 0.28 s [0.16–0.54] | not timed | 282 MB |
+| Batch | 0.41 s [0.35–0.63] | 1.70 s [1.50–2.10] | 555 MB |
 
-## What the model checks
+- **Grinding is a lottery,** which is where most of the spread comes from.
+- **The times leave out solving the circuit,** which `nargo` or the browser does first.
+- **Other programs were running.** As a check, WHIR.md's native benchmark (2^17, rate 1/32) was repeated before and after. On one thread it matched its earlier time (1.84–1.85 s against 1.8 s). On ten threads it took 0.37–0.49 s against 0.40 s, so the ten-thread column is good to about 20%.
+- **Browser and phone times haven't been measured for complete proofs.** WebAssembly ran WHIR at about half native speed, so about 2 s on one browser thread is a reasonable guess for a joinsplit on this laptop.
 
-`rust/whir-spike/constraints/model.py` reads the compiled circuits and their witnesses, then:
+## What has been checked
+
+**The translation from circuit to constraints.** `rust/whir-spike/constraints/model.py` reads the compiled circuits and their witnesses, then checks:
 - **Holds.** Every constraint is satisfied by the real witness of each circuit.
 - **Catches changes.** Every cell outside the permutations, digits and masks was changed one at a time, plus 300 others per circuit. Where the constraints accept a change, so does the original circuit: unused inverse hints, for example. There were no exceptions.
 - **The argument is complete.** An honest prover is accepted, and a prover with a changed cell is rejected.
 - **The verifier's shortcut is right.** Its evaluation of φ equals the full 2^14-term (batch: 2^15) definition.
+- **The table describes the circuit, not one transfer.** Two unrelated transfers give byte-identical tables.
 
-It uses random challenges instead of a transcript and evaluates the opening directly instead of running WHIR.
+**The prover and the verifier.**
+- **Three implementations agree.** The contract gets φ from the circuit's table, the Rust verifier from its full definition, and the model both ways.
+- **Dishonest provers fail.** Each of 19 departs from the protocol in one place and is honest everywhere else: a wrong S-box, digit, product, range-check digit or permutation input, a changed constant cell, another root or amount, changed sumcheck messages, each of the six final values, and the twin's claim. Both verifiers reject all of them.
+- **Tampering fails.** Flipping the lowest bit of any byte of a proof, 29,568 in turn, is rejected. So are another transfer's inputs, inputs at or above the modulus, another circuit's table and truncated or extended proofs.
+- **The pool's protections still hold.** With a hash-based proof, a transfer can't be replayed, or redirected to another recipient, amount, nullifier or output.
+- **The tests catch broken verifiers.** Removing the contract's checks one at a time makes a test fail, except for one length check that another check already covers.
 
 ## Alternatives
 
@@ -138,24 +182,31 @@ It uses random challenges instead of a transcript and evaluates the opening dire
 ## Open questions
 
 1. **Zero-knowledge.** The two points above, for a cryptographer.
-2. **Soundness write-up.** The constraint argument's own error is far below 2^-128 in a 254-bit field, but the combination with WHIR's list decoding has to be written out.
+2. **Soundness write-up.** The estimate above has to become a proof, together with WHIR's list decoding.
 3. **Uniform rules for repeated structure:** Merkle levels, and batch.
 4. **Trusting the translation.** The model converts ACIR itself. A production version needs an independent check that the table matches the circuit, because an error there breaks soundness silently.
 
 ## Next steps
 
-1. **Native prover** for joinsplit: this argument over the WHIR reference with a keccak transcript, with proofs that a complete Solidity verifier checks.
-2. **Uniform Merkle rows,** then batch.
-3. **Browser and phone proving** of complete proofs.
+1. **Testnet:** deploy this verifier and send it real proofs, to confirm the gas.
+2. **Browser and phone proving** of complete proofs.
+3. **Uniform Merkle rows,** then batch.
 4. **Cryptographer's review** of the zero-knowledge argument, alongside the review already planned for v1.
-5. **Testnet** in a spike pool.
+5. **A spike pool** on testnet.
 
 ## Reproduce
 
 ```bash
-rust/whir-spike/constraints/run.sh        # circuits -> model checks -> contracts/test/fixtures/whir-constraints/
-rust/whir-spike/sol-fixtures/run.sh       # the twin14 and twin15 proofs, with the earlier fixtures
-cd contracts && forge test --match-contract "WhirConstraintFormsTest|WhirSpikeVerifierTest" -vv
+rust/whir-spike/constraints/run.sh        # circuits -> model checks, tables, and the prover's inputs (needs nargo)
+rust/whir-spike/prover/run.sh             # complete proofs, honest and dishonest -> contracts/test/fixtures/whir-circuit/
+rust/whir-spike/sol-fixtures/run.sh       # openings only: the twin14 and twin15 proofs, with the earlier fixtures
+cd contracts && forge test --match-path "test/Whir*" -vv
+```
+
+To prove with fresh randomness instead of the fixtures' fixed seed, in `rust/whir-spike/prover`:
+
+```bash
+cargo run --release -- circuits/joinsplit.json circuits/joinsplit.gz proof.json
 ```
 
 The reference's zero-knowledge mode, with the binary from WHIR.md (its fold sizes were swept, and the tables show the smallest proof):
