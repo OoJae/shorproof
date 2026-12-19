@@ -3,15 +3,14 @@
 [WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This page covers the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what a complete proof costs.
 
 **Status: working in a spike. A prover, native or in a browser, makes complete proofs of all four circuits, and a Solidity verifier checks them.**
-- **Measured:** proof sizes, verification gas in forge, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
-- **Measured on testnet:** an earlier version of the joinsplit verifier, which cost more. The current one has only run in forge.
+- **Measured:** proof sizes, verification gas in forge and (for joinsplit) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
 - **Checked:** every honest proof is accepted, and 23 kinds of dishonest proof are rejected (see "What has been checked").
 - **Not done:** a pool that uses these proofs on testnet, a wallet that makes them, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
 
 ## Short answer
 
 - **A complete 128-bit proof of a private transfer is about 72 KB,** so it fits in one transaction (the limit is about 94 KB). It uses no elliptic curves, only keccak.
-- **A transfer should cost about a fifth less gas than today.** Through the real pool it takes **3.63M gas** in forge. Real transfers on testnet use 4.64M. Verifying the proof alone takes 2.92M, against 3.64M for today's UltraHonk proof.
+- **A transfer should cost about a fifth less gas than today.** Through the real pool it takes **3.63M gas** in forge. Real transfers on testnet use 4.64M. Verifying the proof alone took 2.92M on testnet, against 3.64M for today's UltraHonk proof.
 - **Proving a transfer in the browser takes about 0.4 s on a 10-core laptop,** and 1.6 s on one thread, with 168–189 MB of memory. Today's UltraHonk proof takes about 0.3 s and 0.8 s there. On an iPhone 17 Pro Max it takes **0.9 s** on four threads.
 - **Our circuits are much smaller than we assumed.** WHIR.md took UltraHonk's shape, about 2^17 values. Laid out directly, joinsplit, swap and order each fit in **2^14 values** and batch in 2^15.
 - **Hiding can be cheap at that size.** Committing a random twin next to the witness costs about 8 KB. The reference's own zero-knowledge mode would cost 71 KB. (WHIR.md's figures left zero-knowledge out.)
@@ -137,14 +136,16 @@ All at 128 bits, rate 1/64, with a 20-bit grinding cap. The security level is th
 
 Joinsplit's table also shrank from 37 KB to 4 KB.
 
-**On testnet** (chain 46630, 2026-12-19) we measured **the first version** of the verifier. Both joinsplit proofs cost 2,503 gas less than forge predicted:
+**On testnet** (chain 46630, 2026-12-19), both joinsplit proofs were charged exactly what forge predicted:
 
-| | Testnet gas | Forge |
-|---|---|---|
-| Joinsplit | [3,630,794](https://explorer.testnet.chain.robinhood.com/tx/0xcf57be1ecdcc80563ecbbea50d76ea8731e76a7a4198d58ef1dc60fe06263027) | 3,633,297 |
-| Joinsplit, another transfer | [3,611,716](https://explorer.testnet.chain.robinhood.com/tx/0x8b2269b4e970071be4510dc9528cc6bcf9c9f73d04e15e522489bd4947cd4cea) | 3,614,219 |
+| | Testnet gas | Forge | First version, testnet |
+|---|---|---|---|
+| Joinsplit | [2,921,530](https://explorer.testnet.chain.robinhood.com/tx/0x088b6ded895d35abd10d5161b4b77263fda1782aa857529761f66885a6eed072) | 2,921,530 | [3,630,794](https://explorer.testnet.chain.robinhood.com/tx/0xcf57be1ecdcc80563ecbbea50d76ea8731e76a7a4198d58ef1dc60fe06263027) |
+| Joinsplit, another transfer | [2,887,480](https://explorer.testnet.chain.robinhood.com/tx/0xc4a388e4db8a27494bfb694dc0d51d49b5d11e5cd6a12d5fc1d41cdfa777adf8) | 2,887,480 | [3,611,716](https://explorer.testnet.chain.robinhood.com/tx/0x8b2269b4e970071be4510dc9528cc6bcf9c9f73d04e15e522489bd4947cd4cea) |
 
-Simulated calls to the same contract rejected a copy of each proof with one bit changed. The verifier is at [0xd5cfb963…](https://explorer.testnet.chain.robinhood.com/address/0xd5cfb963df9ea712c2a7d55b8aef44316098b2cc), deployed for [6,691,466 gas](https://explorer.testnet.chain.robinhood.com/tx/0xd4b6444958f8646d2ac4ab5160fb0e1e76ddbd93939cb1d69e804968528554ac). It isn't connected to any pool. The current version hasn't been deployed.
+- **The execution matches too.** Those charges are the calldata floor, which says nothing about execution. Simulated calls to the live contract used 1,455,765 and 1,449,924 gas, about 120 more than in forge.
+- **Altered copies fail.** Simulated calls rejected a copy of each proof with one bit changed.
+- **The verifier** is at [0x540ffdf6…](https://explorer.testnet.chain.robinhood.com/address/0x540ffdf614200ffd0c1c230b1246ecaa82215a81), deployed for [5,766,678 gas](https://explorer.testnet.chain.robinhood.com/tx/0xcc56c68012d6062113ebfb61ef6cf706eee6dcb7dbadfee0c0f90a0df0b51ab4). The first version is at [0xd5cfb963…](https://explorer.testnet.chain.robinhood.com/address/0xd5cfb963df9ea712c2a7d55b8aef44316098b2cc). Neither is connected to any pool.
 
 **A whole private transfer.** `contracts/test/WhirPool.t.sol` runs the real `Pool` contract on one transfer, a partial unshield with a relayer fee, with a hash-based proof in place of the UltraHonk one:
 
@@ -155,7 +156,7 @@ Simulated calls to the same contract rejected a copy of each proof with one bit 
 | The pool's own work | 1.00M |
 | **Total** | **3.63M** |
 
-Today's transfers use 4.64M on testnet. In forge the same transfer with its UltraHonk proof takes only 3.46M, because Robinhood Chain charges 1.16M more than a local EVM for that verifier's elliptic-curve operations ([PHASE0.md](PHASE0.md)). The hash-based verifier uses none of those. Its first version cost the same on testnet as in forge, so we expect 3.63M to hold there too, but that hasn't been measured.
+Today's transfers use 4.64M on testnet. In forge the same transfer with its UltraHonk proof takes only 3.46M, because Robinhood Chain charges 1.16M more than a local EVM for that verifier's elliptic-curve operations ([PHASE0.md](PHASE0.md)). The hash-based verifier uses none of those. It costs the same on testnet as in forge, so we expect 3.63M to hold there too, but a whole transfer hasn't been measured.
 
 Adding the rest of today's transactions to the verifier's cost, a swap would come to about 4.1M (4.87M today), an order to 3.8M (4.57M) and a batch to 7.3M (4.87M). These three are estimates.
 
@@ -255,7 +256,7 @@ The two rates compared before building:
 ## Next steps
 
 1. **Other phones:** an older iPhone and an Android phone. (A laptop and one top-end iPhone are done: see "Measured cost".)
-2. **The current verifier on testnet,** to confirm the lower price, then uniform rules for batch. (Uniform Merkle rows are done.)
+2. **Uniform rules for batch.** (The Merkle levels are done: see "Measured cost".)
 3. **Cryptographer's review** of the zero-knowledge argument, alongside the review already planned for v1.
 4. **A spike pool** on testnet.
 
