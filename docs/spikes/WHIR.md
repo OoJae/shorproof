@@ -19,7 +19,7 @@ Still estimated: 2^18 at 100 bits, folding 4 at 2^17, and everything beyond the 
 - **The WHIR commitment alone gets 128 bits into one transaction.** For a 2^17-element witness at rate 1/64 with 24 bits of grinding, the proof **measured 60.2 KB at 100 bits and 79.7 KB at 128 bits (about 2.43M and 3.21M gas)**. FRI measured 85.2 KB and 111.5 KB on the same shape. That makes WHIR about 28–29% smaller.
 - **A full verifier doesn't, for our circuits.** It must also open the circuit's fixed columns and carry the constraint check. That adds an estimated 26–33 KB, so 128 bits lands around **113 KB (about 4.5M gas)**. That's over the limit at rates a browser prover can handle.
 - **Browser proving is the new constraint.** In Chrome on an M5 laptop, single-threaded, the 2^17 commitment at rate 1/64 takes 6.6–8.2 s (median, by grinding cap) and about 0.7 GB of memory. Today's whole UltraHonk joinsplit proves in 0.8 s single-threaded on the same laptop. Rate 1/32 with grinding capped at 20 bits halves both, to 3.4 s and 346 MB. Ten threads bring that to 0.7 s at 366 MB, so on a laptop the limit is now memory more than time. An iPhone 17 Pro Max takes 4.7 s on one thread, or 1.7 s on four with 482 MB. The proof grows to 87–88 KB: about 7% more gas than rate 1/64 at the same grinding cap, and about 10% more than at a 24-bit cap.
-- **On-chain cost is the calldata, as assumed.** A Solidity verifier for the commitment opening runs in **1.48–1.49M gas** at the recommended shape. That stays below the calldata floor, so the transaction is charged the floor, **3.54–3.56M gas**, with about 0.63M gas of execution to spare (see "On-chain verification").
+- **On-chain cost is the calldata, as assumed, and testnet agrees.** A Solidity verifier for the commitment opening runs in **1.48–1.49M gas** at the recommended shape. That stays below the calldata floor, so the transaction is charged the floor, **3.54–3.56M gas**, with about 0.63M gas of execution to spare (see "On-chain verification").
 - **Recommendation:**
   - a multilinear, HyperPlonk-style constraint system over BN254's scalar field with WHIR as the commitment;
   - at 128 bits, verify in **two transactions**, at **rate 1/32 with a 20-bit grinding cap**;
@@ -190,6 +190,16 @@ Not measured yet:
 
 "Total without the floor" is 21,000 + 16 gas per nonzero byte (4 per zero byte) + execution. The chain charges the larger of the last two columns.
 
+**On testnet** (chain 46630, 2026-12-19), the same three proofs at the recommended shape cost exactly what forge predicted:
+
+| Input | Testnet gas | Forge floor | Execution on the live contract |
+|---|---|---|---|
+| 1 | [3,535,690](https://explorer.testnet.chain.robinhood.com/tx/0x5d92858fc645443de363d072caac6636ee25187248d355e598964cab49961d2c) | 3,535,690 | 1,483,896 |
+| 2 | [3,560,580](https://explorer.testnet.chain.robinhood.com/tx/0x0ac246b49da1a8fe4d6a89a46575be2602e812d804bb2ce825afc6bc38293005) | 3,560,580 | 1,487,956 |
+| 3 | [3,541,880](https://explorer.testnet.chain.robinhood.com/tx/0xefcc3055846fa64198761fcf433cdae01b9b51143502ada836359a8fcd96f645) | 3,541,880 | 1,484,951 |
+
+A receipt shows only the floor, so execution was read with free simulated calls to the deployed contract. It's 0.03% below the forge figures. At the testnet gas price of 0.01 gwei, one verification costs about 0.000036 ETH. The contract is at [0x958b0db0…](https://explorer.testnet.chain.robinhood.com/address/0x958b0db07c2d9143f384f2969e564dbfd55979aa), deployed for [2,227,305 gas](https://explorer.testnet.chain.robinhood.com/tx/0xf0be921c003d939ba20d63965a0488158456fd9bb9b1dd897d210133235ffeef).
+
 What this shows:
 - **The gas estimates above hold.** Execution is 41–42% of the charge in every row, so proof size alone sets the price.
 - **About 0.63M gas of execution is already paid for** at the recommended shape. A constraint check that costs less than that adds only its calldata.
@@ -205,10 +215,10 @@ Checks:
 - **Tampering:** every byte of two small proofs (13,080 and 3,240 bytes) was flipped one at a time, and every change was rejected. At the recommended shape a sample was flipped (every 31st transcript byte and every 1,021st opening byte), with the same result.
 - **Dishonest provers:** a proof of a false value, a final vector that differs from the committed one, and an all-zero vector are each rejected by the check meant to catch them.
 - **Missing checks:** 23 versions of the verifier, each with one check removed, all fail the test suite.
-- **A second measurement:** on a local node, the gas charged equals the floor exactly for all six proofs, and opcode traces of two of them give execution within 0.04% of the forge figures.
+- **On the live contract:** a wrong value, a flipped transcript byte and two flipped opening bytes were each rejected, in simulated calls.
+- **A second local measurement:** on a local node, the gas charged equals the floor exactly for all six proofs, and opcode traces of two of them give execution within 0.04% of the forge figures.
 
 Not done:
-- **A testnet transaction.** The FRI spike's testnet runs confirmed the same floor rule.
 - **The constraint check and the selector opening.**
 - **A security review.** The parameters come from the reference's derivation and are fixed when the contract is deployed. The contract doesn't judge whether they are secure.
 
@@ -259,10 +269,9 @@ Overhead is one extra base fee, a fresh storage slot and the repeated state: rou
 ## Next steps
 
 1. **Other phones.** Measure an older iPhone and an Android phone at rates 1/32 and 1/16, with one reused worker. (One top-end iPhone is done: see "On a phone".)
-2. **Solidity WHIR verifier on testnet.** Measured with forge (see "On-chain verification"); a testnet run like the FRI spike's is left.
-3. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
-4. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
-5. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused). Neither changes the conclusions today.
+2. **Constraint system.** A HyperPlonk-style backend for the joinsplit circuit (from ACIR), with a native prover first and then browser proving time and memory.
+3. **Two-transaction verify path** in a spike pool, then real joinsplits on testnet.
+4. **Watch:** `perL1CalldataByte` (still 0) and the Stylus pause (still paused). Neither changes the conclusions today.
 
 ## Reproduce
 
