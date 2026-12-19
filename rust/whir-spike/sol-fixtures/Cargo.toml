@@ -8,12 +8,16 @@ publish = false
 
 [dependencies]
 # The WHIR reference implementation, at the commit measured in docs/spikes/WHIR.md.
-whir = { git = "https://github.com/WizardOfMenlo/whir", rev = "933192ec2f24bff41a6fd7712e367e98137c324a" }
+whir = { git = "https://github.com/WizardOfMenlo/whir", rev = "933192ec2f24bff41a6fd7712e367e98137c324a", default-features = false }
 # The transcript crate WHIR uses. Its default sponge is TurboSHAKE128, which the EVM has no opcode for; its
 # `Hash` bridge runs the same transcript over any 32-byte digest, here Ethereum's keccak256.
 spongefish = "0.9.0"
 sha3 = "0.11"
 ark-ff = "0.6"
+
+[features]
+default = ["parallel"]
+parallel = ["whir/parallel"]
 
 [profile.release]
 opt-level = 3

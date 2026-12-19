@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>whir circuit prover</title>
+<pre id="out"></pre>
+<script type="module">
+// ?runs=joinsplit,10;joinsplit,0;batch,10   circuit (or circuit:witness) and threads, 0 = the single-threaded build
+// &reps=25&seed=1                           seed=0 uses the browser's randomness
+// &solve=0                                  use nargo's witness instead of solving the circuit here
+// &keep=1                                   keep the proofs in window.__proofs, as the contract tests' fixtures
+const q = new URLSearchParams(location.search);
+const runs = (q.get('runs') || 'joinsplit,0').split(';').map((x) => {
+  const [name, threads] = x.split(','), [circuit, witness] = name.split(':');
+  return { circuit, witness, threads: +threads };
+});
+const options = { reps: +(q.get('reps') || 1), firstSeed: +(q.get('seed') || 1), solve: q.get('solve') !== '0', keep: q.get('keep') === '1' };
+if (q.get('seed') === '0') options.firstSeed = 0;
+window.__results = []; window.__proofs = []; window.__errors = []; window.__done = false;
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += s + '\n'; };
+window.__env = { ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: self.crossOriginIsolated };
+log(JSON.stringify(window.__env));
+for (const run of runs) {
+  // A fresh worker for each, so that its memory figure is its own.
+  await new Promise((resolve) => {
+    const w = new Worker('./worker.js', { type: 'module' });
+    const end = (error) => { if (error) { window.__errors.push(error); log('ERROR ' + error); } w.terminate(); resolve(); };
+    w.onmessage = ({ data }) => {
+      if (data.type !== 'run') return end(data.msg);
+      window.__results.push(data.r);
+      if (data.fixture) window.__proofs.push(data.fixture);
+      log(JSON.stringify(data.r, (_, v) => typeof v === 'number' ? Math.round(v * 10) / 10 : v));
+    };
+    w.onerror = (e) => end(e.message || 'the worker failed to load');
+    w.postMessage({ ...run, ...options });
+  });
+}
+window.__done = true; document.title = 'done';
+</script>

@@ -9,12 +9,11 @@ use std::{collections::HashMap, env, fs, time::Instant};
 
 use ark_ff::{Field, PrimeField};
 use rand::{rngs::StdRng, SeedableRng};
-use spongefish::derive_session_id;
 use whir_circuit_prover::{
-    argument::{config, domain, prove, verify, Lie, Statement},
-    circuit::{read_witness, Circuit},
+    argument::{config, fixture, prove, verify, Lie, Statement},
+    circuit::{parse_witness, Circuit},
 };
-use whir_sol_fixtures::{hex, layout, word, Code, Sponge, F};
+use whir_sol_fixtures::F;
 
 /// Turns an honest vector and statement into a dishonest one. Returns the prover's departure from the protocol and
 /// the constraint families that should fail.
@@ -76,13 +75,13 @@ fn main() {
     let get = |k: &str, default: u32| options.get(k).map_or(default, |x| x.parse().expect("number"));
     let lying = options.get("lie").copied().unwrap_or("");
 
-    let c = Circuit::load(circuit);
-    let witness = read_witness(witness);
+    let c = Circuit::parse(&fs::read_to_string(circuit).expect("circuit"));
+    let witness = parse_witness(&fs::read(witness).expect("witness"));
     let mut rng = options.get("seed").map_or_else(StdRng::from_entropy, |s| {
         StdRng::seed_from_u64(s.parse().expect("number"))
     });
-    let config = config(&c, get("bits", 128), get("pow", 20), get("rate", 6));
-    let codes = layout(&config);
+    let (bits, pow, rate) = (get("bits", 128), get("pow", 20), get("rate", 6));
+    let config = config(&c, bits, pow, rate);
 
     let start = Instant::now();
     let mut w = c.fill(&witness, &mut rng).expect("witness");
@@ -100,20 +99,8 @@ fn main() {
     let verified = start.elapsed();
     assert_eq!(valid, lying.is_empty(), "native verifier");
 
-    let ds = domain(&config, &statement);
-    let session = derive_session_id::<Sponge>(&[&ds.protocol_id[..], &ds.session_id].concat());
-    let list = |v: &[String]| v.join(",\n");
-    let json = format!(
-        "{{\n\"params\":\"bits={} pow={} rate={} lie={lying}\",\n\"valid\":{valid},\n\"session\":\"0x{}\",\n\"codes\":[\n{}\n],\n\"inputs\":[\n{}\n],\n\"narg\":\"0x{}\",\n\"hints\":\"0x{}\"\n}}\n",
-        get("bits", 128),
-        get("pow", 20),
-        get("rate", 6),
-        hex(session.as_bytes()),
-        list(&codes.iter().map(Code::json).collect::<Vec<_>>()),
-        list(&statement.inputs.iter().map(|x| format!("\"{}\"", word(x))).collect::<Vec<_>>()),
-        hex(&proof.narg_string),
-        hex(&proof.hints),
-    );
+    let params = format!("bits={bits} pow={pow} rate={rate} lie={lying}");
+    let json = fixture(&config, &statement, &proof, &params, valid);
     fs::write(out, json).expect("write fixture");
     let (narg, hints) = (proof.narg_string.len(), proof.hints.len());
     println!(

@@ -4,7 +4,7 @@
 //! The constraints come from the table's bytes and nothing else, so the prover and the contract read the same
 //! definition. The steps are only advice: a mistake in them gives a vector that `Circuit::violations` reports.
 
-use std::{collections::HashMap, fs, io::Read};
+use std::{collections::HashMap, io::Read};
 
 use ark_ff::{AdditiveGroup, BigInteger, Field, PrimeField};
 use rand::{Rng, RngCore};
@@ -116,8 +116,8 @@ impl Reader<'_> {
 }
 
 impl Circuit {
-    pub fn load(path: &str) -> Self {
-        let j: Value = serde_json::from_str(&fs::read_to_string(path).expect("circuit")).expect("json");
+    pub fn parse(json: &str) -> Self {
+        let j: Value = serde_json::from_str(json).expect("json");
         let n = number(&j["n"]);
         let shape: Vec<usize> = array(&j["shape"]).iter().map(number).collect();
         let [coefs, products, log_products, linear, digit_rows, log_digit_rows, sbox_row, input_row, masks, mask0, one, inputs] =
@@ -369,10 +369,10 @@ fn external(s: &mut [F; 4]) {
     *s = [t3 + t5, t5, t2 + t4, t4];
 }
 
-/// The witness map `nargo execute` writes: gzip, then one function's map in MessagePack.
-pub fn read_witness(path: &str) -> HashMap<u32, F> {
+/// The witness map `nargo execute` and noir_js write: gzip, then one function's map in MessagePack.
+pub fn parse_witness(gz: &[u8]) -> HashMap<u32, F> {
     let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(fs::File::open(path).expect("witness")).read_to_end(&mut bytes).expect("gzip");
+    flate2::read::GzDecoder::new(gz).read_to_end(&mut bytes).expect("gzip");
     assert_eq!(bytes[..6], [0x03, 0x91, 0x91, 0x92, 0x00, 0xde], "unexpected witness format");
     let mut r = Reader(&bytes[6..]);
     let map = (0..r.uint(2))

@@ -1,2 +1,6 @@
 /target
 /circuits
+/web/pkg/
+/web/pkg-mt/
+/web/noir/
+/web/circuits/

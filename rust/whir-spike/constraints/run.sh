@@ -16,14 +16,31 @@ out="$root/contracts/test/fixtures/whir-constraints"
 prover="$here/../prover/circuits"
 mkdir -p "$out" "$prover"
 cd "$tmp"
+# The inputs as JSON, for the browser, which solves the circuits itself. Every value in these files is also JSON.
+inputs() { # TOML file, name
+  python3 - "$1" > "$prover/$2.inputs.json" <<'PY'
+import json, re, sys
+out = table = {}
+for line in filter(None, (l.split("#")[0].strip() for l in open(sys.argv[1]))):
+    if section := re.fullmatch(r"\[(\w+)\]", line):
+        table = out[section[1]] = {}
+    else:
+        key, value = line.split("=", 1)
+        table[key.strip()] = json.loads(value)
+json.dump(out, sys.stdout)
+PY
+}
 "$NARGO" test --workspace | grep "tests passed"
 for c in joinsplit swap order batch; do
   "$NARGO" compile --package $c --print-acir > $c.acir 2> /dev/null
   "$NARGO" execute --package $c > /dev/null 2>&1
   cp target/$c.gz "$prover/"
+  cp target/$c.json "$prover/$c.program.json"
+  inputs $c/Prover.toml $c
 done
 "$NARGO" execute --package joinsplit --prover-name Prover_merge merge > /dev/null 2>&1
 cp target/merge.gz "$prover/joinsplit_merge.gz"
+inputs joinsplit/Prover_merge.toml joinsplit_merge
 model() { # circuit, witness, log2 of the vector, table, circuit file
   python3 "$here/model.py" "$root/packages/sdk/src/crypto/poseidon2-bn254-t4.json" "$1.acir" "target/$2.gz" "$3" "$4" "$5" \
     > "$2.log" 2>&1

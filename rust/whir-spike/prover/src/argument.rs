@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use ark_ff::{AdditiveGroup, Field};
 use rand::{Rng, RngCore};
+use spongefish::derive_session_id;
 use whir::{
     algebra::linear_form::{encode_tag, LinearForm},
     buffer::Buffer,
@@ -19,7 +20,7 @@ use whir::{
     },
     DecodingRegime, Mode, Params, ProtocolConfig, RateSchedule,
 };
-use whir_sol_fixtures::{layout, Sponge, F, M};
+use whir_sol_fixtures::{hex, layout, word, Code, Sponge, F, M};
 
 use crate::circuit::{eval, Circuit, BLOCKS, PADS_PER_COLUMN, SBOXES};
 
@@ -56,6 +57,20 @@ pub fn config(circuit: &Circuit, bits: u32, pow: u32, rate: u32) -> ProtocolConf
         schedule: RateSchedule::Stepping,
     })
     .expect("valid parameters")
+}
+
+/// A proof in the format contracts/test/WhirCircuitVerifier.t.sol reads. `params` is only a label.
+pub fn fixture(config: &ProtocolConfig<M>, statement: &Statement, proof: &Proof, params: &str, valid: bool) -> String {
+    let ds = domain(config, statement);
+    let session = derive_session_id::<Sponge>(&[&ds.protocol_id[..], &ds.session_id].concat());
+    format!(
+        "{{\n\"params\":\"{params}\",\n\"valid\":{valid},\n\"session\":\"0x{}\",\n\"codes\":[\n{}\n],\n\"inputs\":[\n{}\n],\n\"narg\":\"0x{}\",\n\"hints\":\"0x{}\"\n}}\n",
+        hex(session.as_bytes()),
+        layout(config).iter().map(Code::json).collect::<Vec<_>>().join(",\n"),
+        statement.inputs.iter().map(|x| format!("\"{}\"", word(x))).collect::<Vec<_>>().join(",\n"),
+        hex(&proof.narg_string),
+        hex(&proof.hints),
+    )
 }
 
 pub fn domain<'a>(config: &ProtocolConfig<M>, statement: &'a Statement) -> DomainSeparator<'a, Statement> {
