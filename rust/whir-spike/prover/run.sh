@@ -19,7 +19,7 @@ for c in joinsplit swap order batch; do run $c $c $c; done
 run joinsplit_merge joinsplit joinsplit_merge
 # Parameters for the rejection tests, nowhere near secure.
 run low joinsplit joinsplit bits=24 pow=6 rate=2
-for lie in sbox digit product run wire:0 wire:89 one input:0 input:6 round:0 round:34 round:69 \
+for lie in sbox digit product run wire:0 wire:89 pair:5 pair:40 bit:5 bit:63 one input:0 input:6 round:0 round:34 round:69 \
   value:0 value:1 value:2 value:3 value:4 value:5 twin; do
   run "lie_${lie/:/_}" joinsplit joinsplit bits=10 pow=2 rate=2 "lie=$lie"
 done

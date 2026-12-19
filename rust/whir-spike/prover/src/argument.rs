@@ -275,7 +275,7 @@ fn phi(c: &Circuit, ch: &Challenges) -> Vec<F> {
             let mut v = w * r.weight;
             for j in 0..1 << r.log {
                 phi[c.digit(r.start + j)] += v;
-                v *= F::from(4);
+                v *= F::from(r.base);
             }
         }
         w *= ch.beta;

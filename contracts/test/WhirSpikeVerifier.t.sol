@@ -402,11 +402,27 @@ contract WhirSpikeVerifierTest is Test {
         if (!ok) assertEq(ret, abi.encodeWithSelector(WhirOpening.BadParameters.selector));
     }
 
+    /// n codes that follow from each other, each folding one variable.
+    function _chain(uint8 n) internal pure returns (WhirOpening.Code[] memory codes) {
+        codes = new WhirOpening.Code[](n);
+        for (uint8 i; i < n; ++i) {
+            codes[i] =
+                WhirOpening.Code(20, n > i + 1 ? n - 1 - i : 1, 1, 1, 1, type(uint64).max, type(uint64).max);
+        }
+        (codes[n - 1].fold, codes[n - 1].ood) = (0, 0);
+    }
+
     function test_constructorRejectsInconsistentCodes() public {
         uint64 max = type(uint64).max;
         assertFalse(_deploys(new WhirOpening.Code[](0)), "no codes");
-        assertFalse(_deploys(new WhirOpening.Code[](8)), "too many codes");
-        WhirOpening.Code[] memory codes = new WhirOpening.Code[](2);
+        WhirOpening.Code[] memory codes = _chain(7);
+        assertTrue(_deploys(codes), "seven codes");
+        codes[0].fold = 8;
+        assertTrue(_deploys(codes), "first fold of 8");
+        codes[0].fold = 9;
+        assertFalse(_deploys(codes), "first fold of 9");
+        assertFalse(_deploys(_chain(8)), "too many codes");
+        codes = new WhirOpening.Code[](2);
         codes[0] = WhirOpening.Code(8, 6, 3, 20, 1, max, max);
         codes[1] = WhirOpening.Code(9, 6, 0, 7, 0, max, max);
         assertTrue(_deploys(codes), "consistent");

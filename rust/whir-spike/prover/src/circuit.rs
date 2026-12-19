@@ -21,14 +21,20 @@ const PAD_ROWS: usize = 3;
 /// So many random cells end each of the 8 columns that hold W.
 pub const PADS_PER_COLUMN: usize = PAD_ROWS * BLOCKS / 8;
 
+/// A Merkle path has this many levels.
+const DEPTH: usize = 32;
+/// A permutation's outputs, by its last four S-boxes.
+const OUTPUTS: [[u64; 4]; 4] = [[5, 7, 1, 3], [4, 6, 1, 1], [1, 3, 5, 7], [1, 1, 4, 6]];
+
 /// (position in the vector, coefficient) pairs. Constants multiply the cell that is fixed to 1.
 pub type Form = Vec<(usize, F)>;
 
-/// 2^log digits in a row, the j-th weighted by `weight * 4^j`.
+/// 2^log cells in a row, the j-th weighted by `weight * base^j`: digits in base 4, or the bits of a Merkle index.
 pub struct Run {
     pub start: usize,
     pub log: u32,
     pub weight: F,
+    pub base: u64,
 }
 
 enum Step {
@@ -40,6 +46,8 @@ enum Step {
     Random(usize),
     Digits(Form, Vec<(usize, usize)>),
     Permutation(usize, Vec<Form>, Vec<u32>),
+    /// A level of a Merkle path: its block, the pair it hashes and the outputs.
+    Level(usize, [u32; 2], Vec<u32>),
 }
 
 pub struct Circuit {
@@ -60,12 +68,17 @@ pub struct Circuit {
     /// A * B = C.
     pub products: Vec<[Form; 3]>,
     /// form + runs = 0, except the first rows: the fixed cell is 1 and the next ones are the public inputs.
+    /// Both lists are written out in full: the contract has closed forms for the Merkle levels and the wires.
     pub linear: Vec<(Form, Vec<Run>)>,
     /// The sumcheck mask's coefficients: the constant, then five per variable.
     pub mask: Vec<usize>,
     /// Circuit witness numbers of the public inputs.
     public: Vec<u32>,
     steps: Vec<Step>,
+    /// Merkle levels, which have the first blocks.
+    pub levels: usize,
+    /// The first and the last input of every level's permutation.
+    node_constants: [F; 2],
     permutations: usize,
     digits: usize,
 }
@@ -120,7 +133,7 @@ impl Circuit {
         let j: Value = serde_json::from_str(json).expect("json");
         let n = number(&j["n"]);
         let shape: Vec<usize> = array(&j["shape"]).iter().map(number).collect();
-        let [coefs, products, log_products, linear, digit_rows, log_digit_rows, sbox_row, input_row, masks, mask0, one, inputs] =
+        let [coefs, products, log_products, linear, digit_rows, log_digit_rows, sbox_row, input_row, masks, mask0, one, inputs, levels, wired, ranged] =
             shape[..]
         else {
             panic!("shape")
@@ -146,6 +159,10 @@ impl Circuit {
         let round_constants: Vec<F> = (0..SBOXES).map(|_| r.element()).collect();
         let values: Vec<F> = (0..coefs).map(|_| r.element()).collect();
         let one = index(n, one / BLOCKS, one % BLOCKS);
+        let minus = |f: &Form, k: u64| f.iter().map(|&(c, v)| (c, -v * F::from(k))).collect::<Form>();
+        let output = |p: usize, i: usize, v: F| {
+            (0..4).map(move |k| (index(n, sbox_row + SBOXES - 4 + k, p), v * F::from(OUTPUTS[i][k])))
+        };
         let read_form = |r: &mut Reader| -> Form {
             let head = r.uint(1);
             let mut f = Form::new();
@@ -154,21 +171,64 @@ impl Circuit {
             }
             for _ in 0..head & 0x7f {
                 let t = r.uint(3);
-                f.push((index(n, t >> 16, t >> 9 & 0x7f), values[t & 0x1ff]));
+                let (row, p, v) = (t >> 16, t >> 9 & 0x7f, values[t & 0x1ff]);
+                // The last four S-boxes' rows stand for the permutation's four outputs.
+                match row.checked_sub(sbox_row + SBOXES - 4) {
+                    Some(i) if i < 4 => f.extend(output(p, i, v)),
+                    _ => f.push((index(n, row, p), v)),
+                }
             }
             f
         };
-        let products: Vec<[Form; 3]> =
-            (0..products).map(|_| [read_form(&mut r), read_form(&mut r), read_form(&mut r)]).collect();
-        let linear: Vec<(Form, Vec<Run>)> = (0..linear)
-            .map(|_| {
-                let f = read_form(&mut r);
-                let runs = (0..r.uint(1))
-                    .map(|_| Run { start: r.uint(2), log: r.uint(1) as u32, weight: values[r.uint(2)] })
-                    .collect();
-                (f, runs)
+        let mut read_forms = |count: usize| -> Vec<Form> { (0..count).map(|_| read_form(&mut r)).collect() };
+
+        assert!(levels == 0 || levels == 2 * DEPTH, "two Merkle paths or none");
+        let leaves = read_forms(levels / DEPTH);
+        let rest = products - 2 * levels;
+        let sides = [read_forms(rest), read_forms(rest), read_forms(rest)];
+        let mut linear_forms = read_forms(linear - 2 * levels);
+
+        // Level p: bit (left + right - 2 node) = left - node, and the bit is 0 or 1. Its node is the first output of
+        // the level below, or the leaf.
+        let cell = |row: usize, p: usize| (index(n, row, p), F::ONE);
+        let mut products: Vec<[Form; 3]> = (0..levels)
+            .map(|p| {
+                let node = if p % DEPTH == 0 { leaves[p / DEPTH].clone() } else { output(p - 1, 0, F::ONE).collect() };
+                let (left, right) = (cell(input_row + 1, p), cell(input_row + 2, p));
+                let pair = [vec![left, right], minus(&node, 2)].concat();
+                [vec![cell(digit_rows, p)], pair, [vec![left], minus(&node, 1)].concat()]
             })
             .collect();
+        products.extend((0..levels).map(|p| {
+            let bit = cell(digit_rows, p);
+            [vec![bit], vec![bit, (one, -F::ONE)], vec![]]
+        }));
+        let [a, b, c] = sides;
+        products.extend(a.into_iter().zip(b).zip(c).map(|((a, b), c)| [a, b, c]));
+
+        // The values the table leaves out: each level's constant inputs, and the other permutations' input cells.
+        let known = 1 + inputs;
+        for (i, f) in linear_forms[known..known + 4 * wired].iter_mut().enumerate() {
+            f.push((index(n, input_row + i % 4, levels + i / 4), -F::ONE));
+        }
+        let node_constants = if levels == 0 { [F::ZERO; 2] } else { [values[1], values[2]] };
+        let constants = [(0, node_constants[0]), (3, node_constants[1])];
+        let uniform = constants
+            .iter()
+            .flat_map(|&(i, v)| (0..levels).map(move |p| vec![cell(input_row + i, p), (one, -v)]));
+        linear_forms.splice(known..known, uniform.collect::<Vec<_>>());
+        let mut linear: Vec<(Form, Vec<Run>)> = linear_forms.into_iter().map(|f| (f, vec![])).collect();
+        let first = linear.len() - ranged;
+        for (_, runs) in &mut linear[first..] {
+            loop {
+                let (start, kind, weight) = (r.uint(2), r.uint(1), values[r.uint(2)]);
+                let base = if kind & 8 == 0 { 4 } else { 2 };
+                runs.push(Run { start, log: kind as u32 & 7, weight, base });
+                if kind & 0x80 != 0 {
+                    break;
+                }
+            }
+        }
         assert!(r.0.is_empty(), "table length");
         assert_eq!(input_row + 4 + 1 + PAD_ROWS, 1 << (n - 7), "rows");
         assert_eq!(linear[0].0, vec![(one, F::ONE)], "the first row fixes the constant cell");
@@ -193,6 +253,10 @@ impl Circuit {
                     "permutation" => {
                         Step::Permutation(number(&s[1]), array(&s[2]).iter().map(form).collect(), words(&s[3]))
                     }
+                    "level" => {
+                        let pair = [&s[2], &s[3]].map(|x| number(x) as u32);
+                        Step::Level(number(&s[1]), pair, words(&s[4]))
+                    }
                     x => panic!("unknown step {x}"),
                 }
             })
@@ -213,6 +277,8 @@ impl Circuit {
             mask: (mask0..mask0 + masks).map(|c| index(n, c / BLOCKS, c % BLOCKS)).collect(),
             public,
             steps,
+            levels,
+            node_constants,
             permutations: number(&j["permutations"]),
             digits: number(&j["digits"]),
         }
@@ -279,6 +345,14 @@ impl Circuit {
     pub fn fill(&self, witness: &HashMap<u32, F>, rng: &mut impl RngCore) -> Result<Vec<F>, String> {
         let mut w = vec![F::ZERO; 1 << self.n];
         let get = |i: &u32| witness.get(i).copied().ok_or(format!("witness {i} is missing"));
+        let same = |p: usize, outputs: &[u32], got: [F; 4]| {
+            for (i, x) in outputs.iter().zip(got) {
+                if get(i)? != x {
+                    return Err(format!("permutation {p} differs from the circuit's"));
+                }
+            }
+            Ok(())
+        };
         for step in &self.steps {
             match step {
                 Step::One(c) => w[*c] = F::ONE,
@@ -301,11 +375,12 @@ impl Circuit {
                 Step::Permutation(p, inputs, outputs) => {
                     let input = std::array::from_fn(|i| eval(&inputs[i], &w));
                     let output = self.permute(&mut w, *p, input);
-                    for (i, x) in outputs.iter().zip(output) {
-                        if get(i)? != x {
-                            return Err(format!("permutation {p} differs from the circuit's"));
-                        }
-                    }
+                    same(*p, outputs, output)?;
+                }
+                Step::Level(p, [left, right], outputs) => {
+                    let [first, last] = self.node_constants;
+                    let output = self.permute(&mut w, *p, [first, get(left)?, get(right)?, last]);
+                    same(*p, outputs, output)?;
                 }
             }
         }
@@ -339,7 +414,7 @@ impl Circuit {
         let linear = self.linear.iter().zip(values.chain(std::iter::repeat(F::ZERO))).all(|((f, runs), value)| {
             let run = |r: &Run| {
                 let all = (0..1 << r.log).rev();
-                r.weight * all.fold(F::ZERO, |acc, j| acc * F::from(4) + w[self.digit(r.start + j)])
+                r.weight * all.fold(F::ZERO, |acc, j| acc * F::from(r.base) + w[self.digit(r.start + j)])
             };
             eval(f, w) + runs.iter().map(run).sum::<F>() == value
         });

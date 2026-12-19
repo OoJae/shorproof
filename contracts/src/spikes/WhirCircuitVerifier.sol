@@ -44,10 +44,17 @@ contract WhirCircuitVerifier is WhirOpening, WhirForms {
         // The table's rows end with the inputs, one free row and three rows of padding, and a row has 2^7 cells.
         // One more variable chooses between the witness and its twin.
         if (codes[0].fold < 4) revert BadParameters();
-        if (_f(7) + 8 != 1 << (VARIABLES - 8)) revert BadParameters();
+        if (_f(7) + 8 != 1 << (VARIABLES - 8) || _f(6) + 88 != _f(7)) revert BadParameters();
         uint256 rounds = (_f(8) - 1) / 5;
         if (rounds < 14 || rounds > 24 || _f(8) != 5 * rounds + 1) revert BadParameters();
         if (_f(2) > rounds || _f(5) + 7 > rounds) revert BadParameters();
+        // Two Merkle paths or none. Theirs are 128 of 256 product rows, and the rest start right after them.
+        uint256 levels = _f(12);
+        if (levels != 0 && (levels != 64 || _f(2) != 8 || _f(0) < 3)) revert BadParameters();
+        if (_f(1) <= 2 * levels || _f(1) > 1 << _f(2) || levels + _f(13) > 128) revert BadParameters();
+        if (_f(3) < 1 + _f(11) + 2 * levels + 4 * _f(13) + _f(14)) revert BadParameters();
+        // The mask's cells, at most 5 * 24 + 1, are in one row.
+        if (_f(9) & 127 != 0) revert BadParameters();
     }
 
     /// @notice Reverts unless the proof shows that the prover knows a witness of the circuit with these public

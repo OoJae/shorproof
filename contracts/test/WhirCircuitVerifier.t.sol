@@ -116,13 +116,17 @@ contract WhirCircuitVerifierTest is WhirFixture {
     /// Every hash, nonce and opening is in order, and the prover departs from honesty in one place. All of it has to
     /// surface in the last equation.
     function test_rejectsDishonestProvers() public {
-        string[19] memory lies = [
+        string[23] memory lies = [
             "sbox", // one S-box output
             "digit", // a range-check digit of 4
             "product", // one product
             "run", // a digit that doesn't match its value
             "wire_0", // a permutation of something else
             "wire_89",
+            "pair_5", // a Merkle level that hashes its pair in the other order
+            "pair_40",
+            "bit_5", // a path bit that matches neither its pair nor the index
+            "bit_63",
             "one", // the cell that constants multiply
             "input_0", // an honest witness under another root
             "input_6", // and under another public amount
@@ -203,7 +207,9 @@ contract WhirCircuitVerifierTest is WhirFixture {
         bytes32 session = vm.parseJsonBytes32(json, ".session");
         Table memory t = _table("joinsplit");
         WhirCircuitVerifier honest = f.v;
-        uint256[4] memory at = [uint256(31), 88 * 32 + 31, 88 * 32 + 51 * 32 + 5, t.blob.length - 1];
+        // A round constant, the coefficient 1, a Merkle level's constant input, the first form, the last run.
+        uint256 forms = 32 * (88 + (t.shape & 0xffff));
+        uint256[5] memory at = [uint256(31), 88 * 32 + 31, 89 * 32 + 31, forms + 3, t.blob.length - 1];
         for (uint256 i; i < at.length; ++i) {
             t.blob[at[i]] ^= 0x01;
             f.v = new WhirCircuitVerifier(session, _codes(json), t.blob, t.diag, t.shape);
@@ -298,6 +304,11 @@ contract WhirCircuitVerifierTest is WhirFixture {
         if (!ok) assertEq(ret, abi.encodeWithSelector(WhirOpening.BadParameters.selector));
     }
 
+    /// The shape with one field changed.
+    function _with(uint256 shape, uint256 field, uint256 value) internal pure returns (uint256) {
+        return (shape & ~(uint256(0xffff) << (16 * field))) | (value << (16 * field));
+    }
+
     function test_constructorRejectsTablesThatDoNotFit() public {
         string memory json = vm.readFile("test/fixtures/whir-circuit/low.json");
         WhirOpening.Code[] memory codes = _codes(json);
@@ -305,15 +316,26 @@ contract WhirCircuitVerifierTest is WhirFixture {
         assertTrue(_deploys(codes, t), "consistent");
         assertFalse(_deploys(codes, _table("batch")), "a table for a longer vector");
         uint256 shape = t.shape;
-        // log2 of the products and of the digit rows, the first input row, the mask's cells
-        uint256[6] memory field = [uint256(2), 5, 7, 8, 8, 8];
-        uint256[6] memory value = [uint256(15), 8, 119, 66, 72, 126];
+        // coefficients, products, log2 of them, linear rows, log2 of the digit rows, the first S-box and input rows, the
+        // mask's cells, the first of them, Merkle levels, other permutations, linear rows with runs
+        uint256[17] memory field = [uint256(0), 1, 1, 2, 2, 3, 5, 6, 7, 8, 8, 8, 9, 12, 12, 13, 14];
+        uint256[17] memory value =
+            [uint256(2), 128, 257, 9, 7, 249, 8, 33, 119, 66, 72, 126, 3201, 32, 128, 65, 18];
         for (uint256 i; i < field.length; ++i) {
-            t.shape = (shape & ~(uint256(0xffff) << (16 * field[i]))) | (value[i] << (16 * field[i]));
+            t.shape = _with(shape, field[i], value[i]);
             assertFalse(
                 _deploys(codes, t), string.concat(vm.toString(field[i]), " = ", vm.toString(value[i]))
             );
         }
+        // Enough linear rows for one permutation too many, and more product rows than the sumcheck has variables for.
+        t.shape = _with(_with(shape, 3, 1000), 13, 64);
+        assertTrue(_deploys(codes, t), "128 blocks");
+        t.shape = _with(t.shape, 13, 65);
+        assertFalse(_deploys(codes, t), "129 blocks");
+        t.shape = _with(_with(shape, 12, 0), 2, 14);
+        assertTrue(_deploys(codes, t), "2^14 product rows");
+        t.shape = _with(t.shape, 2, 15);
+        assertFalse(_deploys(codes, t), "2^15 product rows");
         t.shape = shape;
         codes[0].fold = 3;
         codes[0].logMessage = 12;

@@ -37,7 +37,7 @@ fn lie(name: &str, c: &Circuit, w: &mut [F], statement: &mut Statement) -> (Lie,
         }
         // A range check's digit, still between 0 and 3.
         "run" => {
-            let start = c.linear.iter().flat_map(|(_, runs)| runs).next().expect("a range check").start;
+            let start = c.linear.iter().flat_map(|(_, runs)| runs).find(|r| r.base == 4).expect("a range check").start;
             let d = &mut w[c.digit(start)];
             *d = F::from((d.into_bigint().0[0] + 1) % 4);
             (Lie::None, vec!["linear"])
@@ -47,7 +47,21 @@ fn lie(name: &str, c: &Circuit, w: &mut [F], statement: &mut Statement) -> (Lie,
             let mut input = std::array::from_fn(|i| w[c.at(c.input_row + i, which)]);
             input[0] += F::ONE;
             c.permute(w, which, input);
-            (Lie::None, vec!["linear"])
+            // The level above a Merkle level reads its output.
+            (Lie::None, if which < c.levels { vec!["product", "linear"] } else { vec!["linear"] })
+        }
+        // A level of a Merkle path that hashes its pair in the other order.
+        "pair" => {
+            let mut input = std::array::from_fn(|i| w[c.at(c.input_row + i, which)]);
+            input.swap(1, 2);
+            c.permute(w, which, input);
+            (Lie::None, vec!["product"])
+        }
+        // A path bit that doesn't match the order of its pair, or the index.
+        "bit" => {
+            let bit = &mut w[c.at(c.digit_rows, which)];
+            *bit = F::ONE - *bit;
+            (Lie::None, vec!["product", "linear"])
         }
         // The cell every constant multiplies.
         "one" => {
