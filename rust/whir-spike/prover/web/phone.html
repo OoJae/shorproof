@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof benchmark</title>
+<style>
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 24px 20px; color-scheme: light dark; }
+  button { font: inherit; font-weight: 600; width: 100%; padding: 16px; border-radius: 12px; border: 0; background: #1f6feb; color: #fff; }
+  button:disabled { opacity: .5; }
+  #status { font-weight: 600; margin: 18px 0 8px; }
+  #summary, #log { font: 14px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+  #log { font-size: 12px; opacity: .75; margin-top: 16px; }
+</style>
+<h1>Proof benchmark</h1>
+<p>Makes test proofs with made-up data. Keep this page open and the screen on until it says “Finished”.</p>
+<button id="go" disabled>Start</button>
+<p id="status">Loading…</p>
+<div id="summary"></div>
+<div id="log"></div>
+<script type="module">
+// ?plan=circuit,threads,proofs;…   threads 0 = the single-threaded build. Seeds run from 1 in each entry.
+// Threads need a cross-origin-isolated page, so HTTPS; threaded entries are skipped without it. Over plain http an iPhone
+// also runs WebAssembly many times slower. One worker, with its shared memory and threads, makes all the proofs of a
+// thread count: iOS releases the memory of finished workers late, so a fresh worker per proof runs out of it.
+// Progress is kept in localStorage, so the run continues if the browser kills the tab, and the proof that was running
+// is recorded as failed. Every event is posted to ../../wasm-bench/serve.py as it happens.
+const q = new URLSearchParams(location.search);
+const PLAN = q.get('plan') || 'joinsplit,4,25;swap,4,5;order,4,5;batch,4,5;joinsplit,0,10';
+const plan = PLAN.split(';').map((e) => { const [circuit, threads, reps] = e.split(','); return { circuit, threads: +threads, reps: +reps }; })
+  .filter((e) => !e.threads || self.crossOriginIsolated);
+const runs = plan.flatMap(({ circuit, threads, reps }) => Array.from({ length: reps }, (_, i) => ({ circuit, threads, seed: i + 1 })));
+const LIMIT_MS = 120000, PAUSE_MS = 1500, MAX_FAILURES = 3; // per proof, between proofs, in a row
+const $ = (id) => document.getElementById(id);
+const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+
+const save = (s) => write('proof-state', { ...s, at: Date.now() });
+let state = read('proof-state');
+if (!state || state.plan !== PLAN || Date.now() - state.at > 600000) state = null;
+const session = state?.session ?? Math.random().toString(36).slice(2, 8);
+
+// Events wait here until the server confirms them, so a dropped connection loses nothing. One can arrive twice: same `at`.
+const outbox = () => read('proof-outbox') || [];
+let flushing = Promise.resolve();
+const flush = () => flushing = flushing.then(async () => {
+  for (let box = outbox(); box.length; box = outbox()) {
+    try {
+      const res = await fetch('/results', { method: 'POST', body: JSON.stringify(box[0]), signal: AbortSignal.timeout(5000) });
+      if (!res.ok && res.status !== 400) return; // 400: the server doesn't want it, so don't retry
+    } catch { return; }
+    write('proof-outbox', outbox().slice(1));
+  }
+});
+const post = (event) => { write('proof-outbox', [...outbox(), { session, at: Date.now(), ...event }]); return flush(); };
+
+// Everything large is downloaded before the run, so a slow connection can't affect a proof.
+const dirs = [...new Set(plan.map((e) => (e.threads ? 'pkg-mt' : 'pkg')))], circuits = [...new Set(plan.map((e) => e.circuit))];
+const files = {};
+const urls = [...dirs.map((d) => `./${d}/whir_circuit_prover_bg.wasm`), './noir/acvm_js_bg.wasm', './noir/noirc_abi_wasm_bg.wasm',
+  ...circuits.flatMap((c) => ['json', 'program.json', 'inputs.json'].map((x) => `./circuits/${c}.${x}`))];
+async function download() {
+  for (const [i, url] of urls.entries()) {
+    for (let attempt = 1; !files[url]; attempt++) {
+      $('status').textContent = `Downloading, file ${i + 1} of ${urls.length}${attempt > 1 ? `, attempt ${attempt}` : ''}…`;
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const bytes = await res.arrayBuffer(), size = res.headers.get('X-File-Size');
+        if (size && bytes.byteLength !== +size) throw new Error('incomplete');
+        files[url] = bytes;
+      } catch (e) { if (attempt === 5) throw new Error(`The download failed (${e.message}). Reload the page to try again.`); }
+    }
+  }
+}
+
+let live = null; // the worker in use
+const drop = () => { live?.w.terminate(); live = null; };
+const prove = ({ circuit, threads, seed }) => new Promise((resolve) => {
+  if (live && live.threads !== threads) drop();
+  const fresh = !live;
+  live ??= { w: new Worker('./worker.js', { type: 'module' }), threads };
+  let out = { msg: 'the worker ended without a result' };
+  const end = () => { clearTimeout(timer); if (!out.r) drop(); resolve({ ...out, fresh }); };
+  const timer = setTimeout(() => { out = { msg: `no result after ${LIMIT_MS / 1000} s` }; end(); }, LIMIT_MS);
+  live.w.onmessage = ({ data }) => { if (data.type === 'run') out = { r: data.r }; else { if (data.type === 'error') out = { msg: data.msg }; end(); } };
+  live.w.onerror = (e) => { out = { msg: e.message || 'the worker failed to load' }; end(); };
+  live.w.postMessage({ circuit, threads, reps: 1, firstSeed: seed, solve: true, files: fresh ? files : undefined });
+});
+
+let hidden = false, lock;
+const keepAwake = async () => { try { lock = await navigator.wakeLock.request('screen'); } catch { /* the page asks the person to do it */ } };
+document.addEventListener('visibilitychange', () => { if (document.hidden) hidden = true; else if (lock) keepAwake(); });
+
+const threadsOf = (n) => `${n || 1} thread${n > 1 ? 's' : ''}`;
+function show() {
+  $('log').textContent = state.log;
+  $('summary').textContent = plan.map(({ circuit, threads }) => {
+    const t = (state.times[`${circuit},${threads}`] || []).slice().sort((a, b) => a - b);
+    return t.length ? `${circuit}, ${threadsOf(threads)}: ${t[t.length >> 1].toFixed(2)} s (${t[0].toFixed(2)}–${t.at(-1).toFixed(2)}), ${t.length} proofs\n` : '';
+  }).join('');
+}
+async function finish(msg) {
+  drop();
+  localStorage.removeItem('proof-state');
+  await post({ type: 'done', failed: state.failed, msg });
+  for (const until = Date.now() + 600000; outbox().length && Date.now() < until; await flush()) {
+    $('status').textContent = `All proofs are done. Sending ${outbox().length} results, keep this page open…`;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  $('status').textContent = outbox().length ? 'Finished, but some results could not be sent. Please take a screenshot of this page.' : msg;
+  try { await lock?.release(); } catch { /* already released */ }
+}
+function failed(run, msg) {
+  state = { ...state, i: state.i + 1, running: false, failed: state.failed + 1, inARow: state.inARow + 1,
+    log: state.log + `${run.circuit}, ${threadsOf(run.threads)}, seed ${run.seed}: FAILED ${msg}\n` };
+  save(state);
+  return post({ type: 'error', i: state.i - 1, ...run, msg: String(msg).slice(0, 1000) });
+}
+async function go() {
+  if (state.running) await failed(runs[state.i], 'the page was reloaded or killed during this proof');
+  for (show(); state.i < runs.length; show()) {
+    if (state.inARow >= MAX_FAILURES) return finish(`Stopped after ${MAX_FAILURES} failures in a row. You can close this page.`);
+    const { i } = state, run = runs[i];
+    $('status').textContent = `Proof ${i + 1} of ${runs.length}…`;
+    await new Promise((r) => setTimeout(r, PAUSE_MS));
+    await post({ type: 'start', i, ...run });
+    save({ ...state, running: true });
+    hidden = document.hidden;
+    const { r, msg, fresh } = await prove(run);
+    if (!r) { await failed(run, msg); continue; }
+    const key = `${run.circuit},${run.threads}`, s = r.total_ms / 1000;
+    state = { ...state, i: i + 1, running: false, inARow: 0, times: { ...state.times, [key]: [...(state.times[key] || []), s] },
+      log: state.log + `${run.circuit}, ${threadsOf(run.threads)}, seed ${run.seed}: ${s.toFixed(2)} s, ${r.wasm_memory_mb} MB\n` };
+    save(state);
+    await post({ type: 'run', i, r: { ...r, fresh, hidden } });
+  }
+  return finish(state.failed ? `Finished, ${state.failed} failed. You can close this page.` : 'Finished. You can close this page.');
+}
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  keepAwake();
+  await post({ type: 'env', ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: self.crossOriginIsolated, total: runs.length });
+  state = { session, plan: PLAN, i: 0, running: false, failed: 0, inARow: 0, times: {}, log: '' };
+  save(state);
+  return go();
+};
+flush();
+try {
+  await download();
+  if (state) await go();
+  else { $('status').textContent = 'Ready. Tap Start.'; $('go').disabled = false; }
+} catch (e) { $('status').textContent = e.message; }
+</script>
+</html>

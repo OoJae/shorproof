@@ -60,6 +60,8 @@ python3 serve.py web 8765 127.0.0.1 results/phone-events.jsonl
 # and open https://<address>/phone.html on the phone. That address is public while the tunnel runs.
 ```
 
+Build with `--remap-path-prefix=$HOME=~` added to `RUSTFLAGS` first. Otherwise the module's panic messages contain the path of your home folder.
+
 HTTPS is required: threads need it, and over plain http the iPhone tested ran WebAssembly about 27 times slower.
 
 `wasm_memory_mb` is the WebAssembly linear memory after each run. Linear memory never shrinks, so on a worker's first run it is that proof's peak.

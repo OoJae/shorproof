@@ -35,7 +35,9 @@ for c in joinsplit swap order batch; do
   "$NARGO" compile --package $c --print-acir > $c.acir 2> /dev/null
   "$NARGO" execute --package $c > /dev/null 2>&1
   cp target/$c.gz "$prover/"
-  cp target/$c.json "$prover/$c.program.json"
+  # Without the debug information, which holds this computer's paths.
+  python3 -c 'import json, sys; d = json.load(sys.stdin); json.dump({k: d[k] for k in ("noir_version", "abi", "bytecode")}, sys.stdout)' \
+    < target/$c.json > "$prover/$c.program.json"
   inputs $c/Prover.toml $c
 done
 "$NARGO" execute --package joinsplit --prover-name Prover_merge merge > /dev/null 2>&1

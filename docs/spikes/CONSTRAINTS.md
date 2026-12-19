@@ -3,15 +3,15 @@
 [WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This page covers the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what a complete proof costs.
 
 **Status: working in a spike. A prover, native or in a browser, makes complete proofs of all four circuits, and a Solidity verifier checks them.**
-- **Measured:** proof sizes, verification gas in forge and (for joinsplit) on testnet, proving time on a laptop (natively and in Chrome), and a whole private transfer through the real `Pool` contract in a local test.
+- **Measured:** proof sizes, verification gas in forge and (for joinsplit) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
 - **Checked:** every honest proof is accepted, and 19 kinds of dishonest proof are rejected (see "What has been checked").
-- **Not done:** a pool that uses these proofs on testnet, a wallet that makes them, proving on a phone, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
+- **Not done:** a pool that uses these proofs on testnet, a wallet that makes them, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
 
 ## Short answer
 
 - **A complete 128-bit proof of a private transfer is about 72 KB,** so it fits in one transaction (the limit is about 94 KB). It uses no elliptic curves, only keccak.
 - **It costs about what today's proof costs.** Verifying one took **3.63M gas** on testnet, against 3.64M for today's UltraHonk proof. The same transfer through the pool takes **4.63M gas** in forge. Real transfers on testnet use 4.64M today.
-- **Proving a transfer in the browser takes about 0.4 s on a 10-core laptop,** and 1.6 s on one thread, with 168–189 MB of memory. Today's UltraHonk proof takes about 0.3 s and 0.8 s there. Phones haven't been measured.
+- **Proving a transfer in the browser takes about 0.4 s on a 10-core laptop,** and 1.6 s on one thread, with 168–189 MB of memory. Today's UltraHonk proof takes about 0.3 s and 0.8 s there. On an iPhone 17 Pro Max it takes **0.9 s** on four threads.
 - **Our circuits are much smaller than we assumed.** WHIR.md took UltraHonk's shape, about 2^17 values. Laid out directly, joinsplit, swap and order each fit in **2^14 values** and batch in 2^15.
 - **Hiding can be cheap at that size.** Committing a random twin next to the witness costs about 8 KB. The reference's own zero-knowledge mode would cost 71 KB. (WHIR.md's figures left zero-knowledge out.)
 - **No commitment to the circuit.** The verifier evaluates the circuit's fixed part itself, for 1.20M gas, which removes a roughly 31 KB opening.
@@ -176,7 +176,22 @@ The calldata floor for a joinsplit proof is 2.94M, so execution sets the price, 
 - **Four threads get most of the gain.** Going from four to ten saves another 0.09 s.
 - **The machine was steady.** WHIR.md's browser benchmark (2^17, rate 1/32), run before and after, took 3.35 s and 3.37 s on one thread (3.5 s in WHIR.md), and 0.72 s and 0.68 s on ten (0.71 s).
 - **Threads need a cross-origin-isolated page and a nightly Rust toolchain.** Without isolation, the single-threaded build is the fallback.
-- **Phones haven't been measured with complete proofs.**
+
+**On a phone.** The threaded and single-threaded builds on an iPhone 17 Pro Max (iOS 27.2.1, Chrome, over HTTPS), one run of 50 proofs, circuit solving included:
+
+| | Proofs | Median [range] | Memory |
+|---|---|---|---|
+| Joinsplit, 4 threads | 25 | **0.91 s** [0.72–1.14] | 176 MB |
+| Swap, 4 threads | 5 | 0.91 s [0.76–1.14] | 176 MB |
+| Order, 4 threads | 5 | 0.86 s [0.70–1.01] | 176 MB |
+| Batch, 4 threads | 5 | 1.70 s [1.55–1.97] | 305 MB |
+| Joinsplit, 1 thread | 10 | 2.27 s [1.68–2.48] | 168 MB |
+
+- **Every proof finished, and all 50 are byte-identical to the native ones** for the same seeds.
+- **No slowdown from heat** over the 3.4-minute run, with 1.5 s between proofs: the last five threaded joinsplits were no slower than the first five.
+- **One worker made all the threaded proofs,** keeping its memory and threads. WHIR.md's phone runs showed why: a fresh worker for each proof runs out of shared memory on iOS. The shared memory's limit is also set to 1 GB instead of 4.
+- **Starting up took 2.7 s once,** on the first threaded proof, after the download.
+- **This is one top-end phone.** Older iPhones and Android phones haven't been measured, and neither has today's UltraHonk proof on any phone.
 
 ## What has been checked
 
@@ -189,7 +204,7 @@ The calldata floor for a joinsplit proof is 2.94M, so execution sets the price, 
 
 **The prover and the verifier.**
 - **Three implementations agree.** The contract gets φ from the circuit's table, the Rust verifier from its full definition, and the model both ways.
-- **The browser makes the same proofs.** With a fixed seed, all 10 browser proofs compared (joinsplit for two different transfers, swap, order and batch, each on one thread and on ten) are byte-identical to the native ones.
+- **The browser makes the same proofs.** With a fixed seed, all 10 laptop browser proofs compared (joinsplit for two different transfers, swap, order and batch, each on one thread and on ten) are byte-identical to the native ones, and so are all 50 from the iPhone.
 - **Proofs with real randomness pass too.** The Solidity verifiers, on a local chain, accepted 15 of 15 proofs made with the browser's own randomness, all different, and rejected 30 of 30 altered copies.
 - **Dishonest provers fail.** Each of 19 departs from the protocol in one place and is honest everywhere else: a wrong S-box, digit, product, range-check digit or permutation input, a changed constant cell, another root or amount, changed sumcheck messages, each of the six final values, and the twin's claim. Both verifiers reject all of them.
 - **Tampering fails.** Flipping the lowest bit of any byte of a proof, 29,568 in turn, is rejected. So are another transfer's inputs, inputs at or above the modulus, another circuit's table and truncated or extended proofs.
@@ -215,7 +230,7 @@ The calldata floor for a joinsplit proof is 2.94M, so execution sets the price, 
 
 ## Next steps
 
-1. **Phone proving** of complete proofs. (The browser on a laptop is done: see "Measured cost".)
+1. **Other phones:** an older iPhone and an Android phone. (A laptop and one top-end iPhone are done: see "Measured cost".)
 2. **Uniform Merkle rows,** then batch.
 3. **Cryptographer's review** of the zero-knowledge argument, alongside the review already planned for v1.
 4. **A spike pool** on testnet.
@@ -235,13 +250,16 @@ To prove with fresh randomness instead of the fixtures' fixed seed, in `rust/whi
 cargo run --release -- circuits/joinsplit.json circuits/joinsplit.gz proof.json
 ```
 
-The browser version needs the toolchains in [wasm-bench/README.md](../../rust/whir-spike/wasm-bench/README.md) and `pnpm install` at the root. The measurements are in `rust/whir-spike/prover/results/browser-chrome.jsonl`, where `control` marks the WHIR.md benchmark.
+The browser version needs the toolchains in [wasm-bench/README.md](../../rust/whir-spike/wasm-bench/README.md) and `pnpm install` at the root. The laptop's measurements are in `rust/whir-spike/prover/results/browser-chrome.jsonl`, where `control` marks the WHIR.md benchmark. The iPhone's are in `browser-iphone.jsonl`, where `sha256` is the hash of the file the native program writes for the same seed.
 
 ```bash
 rust/whir-spike/prover/web/build.sh
 python3 rust/whir-spike/wasm-bench/serve.py rust/whir-spike/prover/web 8765 127.0.0.1
 # http://127.0.0.1:8765/?runs=joinsplit,0;joinsplit,10&reps=25   circuit,threads (0 = the single-threaded build)
 # http://127.0.0.1:8765/?runs=joinsplit,10&seed=0&keep=1         fresh randomness; proofs kept in window.__proofs
+
+# On a phone: save its results, and put an HTTPS address in front (it is public while it runs). Then open /phone.html.
+python3 rust/whir-spike/wasm-bench/serve.py rust/whir-spike/prover/web 8765 127.0.0.1 rust/whir-spike/prover/results/phone-events.jsonl
 ```
 
 The reference's zero-knowledge mode, with the binary from WHIR.md (its fold sizes were swept, and the tables show the smallest proof):

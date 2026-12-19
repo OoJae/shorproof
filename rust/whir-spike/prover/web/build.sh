@@ -21,12 +21,15 @@ build() { # toolchain, output, cargo arguments
   wasm-bindgen --target web --out-dir "$here/$out" \
     "$target/$out/wasm32-unknown-unknown/release/whir_circuit_prover.wasm"
 }
-build "$STABLE" pkg & st=$!
-# Why these linker flags are needed: ../../wasm-bench/README.md.
+# Panic messages hold source paths: leave this computer's home folder out of them.
+paths="--remap-path-prefix=$HOME=~"
+RUSTFLAGS="$paths" build "$STABLE" pkg & st=$!
+# Why these linker flags are needed: ../../wasm-bench/README.md. The shared memory may grow to 1 GB: phones may refuse a
+# larger maximum, and batch, the largest circuit, uses 484 MB.
 shared='-C target-feature=+atomics,+bulk-memory -C link-arg=--shared-memory -C link-arg=--import-memory'
-shared+=' -C link-arg=--max-memory=4294967296 -C link-arg=--export=__heap_base'
+shared+=' -C link-arg=--max-memory=1073741824 -C link-arg=--export=__heap_base'
 for s in init_tls tls_size tls_align tls_base; do shared+=" -C link-arg=--export=__${s/init_tls/wasm_init_tls}"; done
-RUSTFLAGS="$shared" build "$NIGHTLY" pkg-mt --features parallel -Z build-std=panic_abort,std & mt=$!
+RUSTFLAGS="$shared $paths" build "$NIGHTLY" pkg-mt --features parallel -Z build-std=panic_abort,std & mt=$!
 wait $st && wait $mt
 grep -q 'shared:true' "$here/pkg-mt/whir_circuit_prover.js" || { echo "the threaded build's memory isn't shared"; exit 1; }
 
