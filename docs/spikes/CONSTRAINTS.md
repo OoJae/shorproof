@@ -3,7 +3,7 @@
 [WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This page covers the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what a complete proof costs.
 
 **Status: working in a spike. A prover, native or in a browser, makes complete proofs of all four circuits, and a Solidity verifier checks them.**
-- **Measured:** proof sizes, verification gas in forge and (for joinsplit) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
+- **Measured:** proof sizes, verification gas in forge and (for joinsplit and batch) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
 - **Checked:** every honest proof is accepted, and 29 kinds of dishonest proof are rejected (see "What has been checked").
 - **Not done:** a pool that uses these proofs on testnet, a wallet that makes them, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
 
@@ -15,7 +15,7 @@
 - **Our circuits are much smaller than we assumed.** WHIR.md took UltraHonk's shape, about 2^17 values. Laid out directly, joinsplit, swap and order each fit in **2^14 values** and batch in 2^15.
 - **Hiding can be cheap at that size.** Committing a random twin next to the witness costs about 8 KB. The reference's own zero-knowledge mode would cost 71 KB. (WHIR.md's figures left zero-knowledge out.)
 - **No commitment to the circuit.** The verifier evaluates the circuit's fixed part itself, for 0.22M gas, which removes a roughly 31 KB opening.
-- **Batch is no longer the outlier.** Its 16 orders have the same constraints, so the verifier evaluates them once for all 16. A transaction that only verifies a batch costs **3.35M gas**, against 6.04M before and 2.92M for a joinsplit. A whole batch would come to about 4.6M, a little under today's 4.87M, but that is an estimate.
+- **Batch is no longer the outlier.** Its 16 orders have the same constraints, so the verifier evaluates them once for all 16. A transaction that only verifies a batch costs **3.35M gas**, on testnet as in forge, against 6.04M before and 2.92M for a joinsplit. A whole batch would come to about 4.6M, a little under today's 4.87M, but that is an estimate.
 
 ## What the circuits contain
 
@@ -150,17 +150,21 @@ Joinsplit's table also shrank from 37 KB to 4 KB.
 
 Batch went from 3.23M to 0.40M with the slots alone.
 
-**On testnet** (chain 46630, 2026-12-19), both joinsplit proofs were charged exactly what forge predicted:
+**On testnet** (chain 46630), every proof was charged exactly what forge predicted. The joinsplit proofs were sent on 2026-12-19 and the batch proof on 2026-12-22:
 
 | | Testnet gas | Forge | First version, testnet |
 |---|---|---|---|
 | Joinsplit | [2,921,530](https://explorer.testnet.chain.robinhood.com/tx/0x088b6ded895d35abd10d5161b4b77263fda1782aa857529761f66885a6eed072) | 2,921,530 | [3,630,794](https://explorer.testnet.chain.robinhood.com/tx/0xcf57be1ecdcc80563ecbbea50d76ea8731e76a7a4198d58ef1dc60fe06263027) |
 | Joinsplit, another transfer | [2,887,480](https://explorer.testnet.chain.robinhood.com/tx/0xc4a388e4db8a27494bfb694dc0d51d49b5d11e5cd6a12d5fc1d41cdfa777adf8) | 2,887,480 | [3,611,716](https://explorer.testnet.chain.robinhood.com/tx/0x8b2269b4e970071be4510dc9528cc6bcf9c9f73d04e15e522489bd4947cd4cea) |
+| Batch | [3,352,000](https://explorer.testnet.chain.robinhood.com/tx/0x576194c1ace7fd650c5edc785aa94bd96920134ce0ebb2fc225378b9b801032b) | 3,352,000 | not sent |
 
-- **The execution matches too.** Those charges are the calldata floor, which says nothing about execution. Simulated calls to the live contract used 1,455,765 and 1,449,924 gas, about 120 more than in forge.
+- **The execution matches too.** Those charges are the calldata floor, which says nothing about execution. Simulated calls to the live contracts used 1,455,765 and 1,449,924 gas for the joinsplit proofs and 1,800,447 for batch, about 120 more than in forge each time.
 - **Altered copies fail.** Simulated calls rejected a copy of each proof with one bit changed.
-- **The deployed verifier predates batch's slots.** Today's code uses about 650 more gas on a joinsplit, which doesn't change its charge. No batch verifier has been deployed.
-- **The verifier** is at [0x540ffdf6…](https://explorer.testnet.chain.robinhood.com/address/0x540ffdf614200ffd0c1c230b1246ecaa82215a81), deployed for [5,766,678 gas](https://explorer.testnet.chain.robinhood.com/tx/0xcc56c68012d6062113ebfb61ef6cf706eee6dcb7dbadfee0c0f90a0df0b51ab4). The first version is at [0xd5cfb963…](https://explorer.testnet.chain.robinhood.com/address/0xd5cfb963df9ea712c2a7d55b8aef44316098b2cc). Neither is connected to any pool.
+- **Each circuit has its own verifier,** because its table is part of the contract's code.
+  - Joinsplit's is at [0x540ffdf6…](https://explorer.testnet.chain.robinhood.com/address/0x540ffdf614200ffd0c1c230b1246ecaa82215a81), deployed for [5,766,678 gas](https://explorer.testnet.chain.robinhood.com/tx/0xcc56c68012d6062113ebfb61ef6cf706eee6dcb7dbadfee0c0f90a0df0b51ab4). It predates batch's slots; today's code uses about 650 more gas on a joinsplit, which doesn't change its charge.
+  - Batch's is at [0x6329dae7…](https://explorer.testnet.chain.robinhood.com/address/0x6329dae70221518caef7bd7aed5cebb5dcd37e16), deployed for [6,533,167 gas](https://explorer.testnet.chain.robinhood.com/tx/0x49c2796a79e7420c49f7063cc88bd3de05e606d9211fb70fbbb4a4ae0e429443). Its code is 24,090 bytes, just under the 24,576-byte limit.
+  - The first version is at [0xd5cfb963…](https://explorer.testnet.chain.robinhood.com/address/0xd5cfb963df9ea712c2a7d55b8aef44316098b2cc).
+  - None of them is connected to any pool.
 
 **A whole private transfer.** `contracts/test/WhirPool.t.sol` runs the real `Pool` contract on one transfer, a partial unshield with a relayer fee, with a hash-based proof in place of the UltraHonk one:
 
