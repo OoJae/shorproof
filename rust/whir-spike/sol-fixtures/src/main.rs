@@ -1,9 +1,10 @@
 //! Writes WHIR openings as JSON fixtures for `contracts/src/spikes/WhirSpikeVerifier.sol`.
 //!
-//! Same protocol, field, Merkle hash and parameters as `../wasm-bench`. The one difference is the
-//! Fiat-Shamir sponge: keccak256 through spongefish's digest bridge instead of TurboSHAKE128, because the
-//! EVM has an opcode for the former only. Calls the reference implementation's public API; every honest
-//! proof is checked with the reference verifier before it is written.
+//! Same protocol, field and parameters as `../wasm-bench`, with two differences for the EVM. The Fiat-Shamir
+//! sponge is keccak256 through spongefish's digest bridge instead of TurboSHAKE128, because the EVM has an opcode
+//! for the former only. The Merkle trees and the grinding use `EvmKeccak`, keccak256 in the EVM's byte order, and
+//! the hints are written in that order. Calls the reference implementation's public API; every honest proof is
+//! checked with the reference verifier before it is written.
 //!
 //! usage: whir-sol-fixtures <out.json> n=17 bits=128 pow=20 rate=5 fold=3 seed=1 [first=4] [cheat=value|final|zero]
 //! `first` is the first round's fold when it differs from the others.
@@ -15,7 +16,6 @@ use spongefish::derive_session_id;
 use whir::{
     algebra::linear_form::{Evaluate, LinearForm, MultilinearExtension},
     buffer::Buffer,
-    hash,
     protocols::{
         proof_of_work,
         sumcheck::{Config as SumcheckConfig, SumcheckMode},
@@ -26,7 +26,7 @@ use whir::{
     },
     DecodingRegime, Mode, Params, ProtocolConfig, RateSchedule,
 };
-use whir_sol_fixtures::{hex, layout, word, Code, Sponge, F, M};
+use whir_sol_fixtures::{evm_hints, evm_keccak, hex, layout, word, Code, Sponge, F, M};
 
 const SESSION: &str = "shorproof whir-sol-spike";
 
@@ -46,7 +46,7 @@ fn main() {
         regime: DecodingRegime::Johnson,
         bits: get("bits") as u32,
         pow: get("pow") as u32,
-        hash: hash::KECCAK,
+        hash: evm_keccak(),
         size: 1 << n,
         rate: get("rate") as u32,
         folds: [first as usize, get("fold") as usize],
@@ -104,7 +104,7 @@ fn main() {
         point.iter().map(|x| format!("\"{}\"", word(x))).collect::<Vec<_>>().join(","),
         word(&value),
         hex(&proof.narg_string),
-        hex(&proof.hints),
+        hex(&evm_hints(&proof.hints)),
     );
     fs::write(&out, json).expect("write fixture");
     println!(

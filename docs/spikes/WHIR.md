@@ -185,7 +185,11 @@ Not measured yet:
 
 ## On-chain verification
 
-`contracts/src/spikes/WhirSpikeVerifier.sol` verifies one commitment opening. It's a spike: no constraint system, not audited, and not connected to any pool. Measured with forge (solc optimizer, no via-IR), with proof, point and value sent as calldata:
+`contracts/src/spikes/WhirSpikeVerifier.sol` verifies one commitment opening. It's a spike: no constraint system, not audited, and not connected to any pool.
+
+**These figures are from the first version.** The verifier now hashes its Merkle trees in the EVM's byte order and runs tighter loops ([CONSTRAINTS.md](CONSTRAINTS.md), "Cheaper WHIR"). At the recommended shape its execution is now 1.14–1.15M gas instead of 1.48–1.49M. The proofs are the same size, so the floor, which is what's charged, hasn't moved.
+
+Measured with forge (solc optimizer, no via-IR), with proof, point and value sent as calldata:
 
 | Shape (2^17, k=3) | Proof | Execution | Total without the floor | Floor, which is what's charged |
 |---|---|---|---|---|

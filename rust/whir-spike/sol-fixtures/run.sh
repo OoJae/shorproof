@@ -14,6 +14,8 @@ run() {
 # Small shapes for the rejection tests (nowhere near secure).
 run tiny         n=9 bits=24 pow=6 rate=2 fold=3 seed=1
 run tiny_bad_value n=9 bits=24 pow=6 rate=2 fold=3 seed=1 cheat=value
+run fold1        n=6 bits=24 pow=6 rate=2 fold=1 seed=1
+run fold2        n=9 bits=24 pow=6 rate=2 fold=2 seed=1
 run flat         n=5 bits=24 pow=6 rate=3 fold=6 seed=1
 run flat_bad_vector n=5 bits=24 pow=6 rate=3 fold=6 seed=1 cheat=final
 run flat_zero     n=5 bits=24 pow=6 rate=3 fold=6 seed=1 cheat=zero

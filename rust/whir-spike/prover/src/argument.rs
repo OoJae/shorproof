@@ -13,14 +13,13 @@ use spongefish::derive_session_id;
 use whir::{
     algebra::linear_form::{encode_tag, LinearForm},
     buffer::Buffer,
-    hash,
     transcript::{
         codecs::U64, DomainSeparator, Encoding, Proof, ProverState, VerificationError,
         VerificationResult, VerifierMessage, VerifierState,
     },
     DecodingRegime, Mode, Params, ProtocolConfig, RateSchedule,
 };
-use whir_sol_fixtures::{hex, layout, word, Code, Sponge, F, M};
+use whir_sol_fixtures::{evm_hints, evm_keccak, hex, layout, word, Code, Sponge, F, M};
 
 use crate::circuit::{eval, Circuit, BLOCKS, PADS_PER_COLUMN, SBOXES};
 
@@ -50,7 +49,7 @@ pub fn config(circuit: &Circuit, bits: u32, pow: u32, rate: u32) -> ProtocolConf
         regime: DecodingRegime::Johnson,
         bits,
         pow,
-        hash: hash::KECCAK,
+        hash: evm_keccak(),
         size: 2 << circuit.n,
         rate,
         folds: [4, 3],
@@ -69,7 +68,7 @@ pub fn fixture(config: &ProtocolConfig<M>, statement: &Statement, proof: &Proof,
         layout(config).iter().map(Code::json).collect::<Vec<_>>().join(",\n"),
         statement.inputs.iter().map(|x| format!("\"{}\"", word(x))).collect::<Vec<_>>().join(",\n"),
         hex(&proof.narg_string),
-        hex(&proof.hints),
+        hex(&evm_hints(&proof.hints)),
     )
 }
 

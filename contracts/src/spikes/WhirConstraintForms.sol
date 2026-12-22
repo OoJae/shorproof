@@ -42,12 +42,7 @@ abstract contract WhirForms is WhirField {
     uint256 internal immutable SHAPE;
 
     constructor(bytes memory blob, uint256[4] memory diag, uint256 shape) {
-        // Runtime code: one STOP byte, then the table.
-        bytes memory init = abi.encodePacked(hex"61", uint16(blob.length + 1), hex"80600a3d393df300", blob);
-        address a;
-        assembly { a := create(0, add(init, 32), mload(init)) }
-        require(a != address(0), "table");
-        TABLE = a;
+        TABLE = _deployData(blob);
         (D0, D1, D2, D3) = (diag[0], diag[1], diag[2], diag[3]);
         SHAPE = shape;
     }

@@ -6,6 +6,13 @@ abstract contract WhirField {
     uint256 internal constant P =
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
+    /// A new contract whose code is one STOP byte and then `blob`, to be read back with extcodecopy.
+    function _deployData(bytes memory blob) internal returns (address a) {
+        bytes memory init = abi.encodePacked(hex"61", uint16(blob.length + 1), hex"80600a3d393df300", blob);
+        assembly { a := create(0, add(init, 32), mload(init)) }
+        require(a != address(0), "data");
+    }
+
     /// eq(r, b) for every b in {0,1}^k, first coordinate most significant. r and the result point at words. Right
     /// before the result is the rest of the tree it is the leaves of: node 1 is the root, and node 2i + b has node
     /// i's value times r_j or 1 - r_j. So the sum over an aligned run of 2^l entries is entry (2^k + start) >> l.

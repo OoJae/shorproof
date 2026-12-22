@@ -144,7 +144,7 @@ contract WhirCircuitVerifier is WhirOpening, WhirForms {
             uint256 x = inputs[i];
             // x and x + P would be the same statement: a nullifier could be spent twice.
             if (x >= P) revert NotInField();
-            _store(at, i, _swap(x));
+            _store(at, i, _reverse(x));
         }
         at += 32 * inputs.length;
         assembly { mstore(at, calldataload(narg.offset)) }
@@ -220,7 +220,7 @@ contract WhirCircuitVerifier is WhirOpening, WhirForms {
         uint256 twin = _element(s);
         bytes memory name = abi.encodePacked(_le64(8 + 13 + 8), _le64(13), "shorproof/phi");
         bytes memory data =
-            abi.encodePacked(raw, _le64(2), name, _le64(0), name, _le64(1), _le64(2), _swap(sigma), raw);
+            abi.encodePacked(raw, _le64(2), name, _le64(0), name, _le64(1), _le64(2), _reverse(sigma), raw);
         uint256 to = s.buf + 168;
         assembly { mcopy(to, add(data, 32), mload(data)) }
         s.mark = s.np;
@@ -230,6 +230,6 @@ contract WhirCircuitVerifier is WhirOpening, WhirForms {
     }
 
     function _le32(uint256 x) internal pure returns (uint32) {
-        return uint32(_swap(x) >> 224);
+        return uint32(_reverse(x) >> 224);
     }
 }

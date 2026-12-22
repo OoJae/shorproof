@@ -182,6 +182,32 @@ contract WhirSpikeVerifierTest is Test {
         _accepts(_load("tiny"));
     }
 
+    /// Rows of two and of four, which the verifier reads in their own steps.
+    function test_smallFolds() public {
+        _accepts(_load("fold1"));
+        _accepts(_load("fold2"));
+    }
+
+    /// Every element of an opened row must be reduced, whichever step of the row loop reads it: rows of two, of four,
+    /// and of eight (two steps of four).
+    function test_rejectsNonCanonicalRowElements() public {
+        string[3] memory names = ["fold1", "fold2", "tiny"];
+        uint256[3] memory cols = [uint256(2), 4, 8];
+        bytes memory err = abi.encodeWithSelector(WhirOpening.NotInField.selector);
+        for (uint256 n; n < 3; ++n) {
+            Fixture memory f = _load(names[n]);
+            bytes memory hints = f.hints;
+            for (uint256 e; e < cols[n]; ++e) {
+                uint256 x;
+                assembly { x := mload(add(hints, shl(5, add(e, 1)))) }
+                assembly { mstore(add(hints, shl(5, add(e, 1))), add(x, P)) }
+                _rejectsWith(f, err);
+                assembly { mstore(add(hints, shl(5, add(e, 1))), x) }
+            }
+            _accepts(f);
+        }
+    }
+
     /// No folding rounds: the vector is sent in the clear at once.
     function test_flat() public {
         _accepts(_load("flat"));
@@ -260,16 +286,16 @@ contract WhirSpikeVerifierTest is Test {
         bytes32 a;
         bytes32 b;
         assembly {
-            a := keccak256(add(add(hints, 32), mul(3, 256)), 256)
-            b := keccak256(add(add(hints, 32), mul(11, 256)), 256)
+            a := keccak256(add(add(hints, 32), mul(13, 256)), 256)
+            b := keccak256(add(add(hints, 32), mul(23, 256)), 256)
         }
-        assertEq(a, b, "queries 3 and 11 of the first code hit the same row");
+        assertEq(a, b, "queries 13 and 23 of the first code hit the same row");
         _accepts(f);
         bytes memory err = abi.encodeWithSelector(WhirOpening.MerkleRoot.selector, 0);
-        f.hints[3 * 256] ^= 0x01;
+        f.hints[13 * 256] ^= 0x01;
         _rejectsWith(f, err);
-        f.hints[3 * 256] ^= 0x01;
-        f.hints[11 * 256] ^= 0x01;
+        f.hints[13 * 256] ^= 0x01;
+        f.hints[23 * 256] ^= 0x01;
         _rejectsWith(f, err);
     }
 
@@ -375,16 +401,15 @@ contract WhirSpikeVerifierTest is Test {
         assembly {
             mstore(add(narg, 64), x)
         }
+        // Opened rows come first in the hints, as big-endian words.
         bytes memory hints = f.hints;
         assembly {
             x := mload(add(hints, 32))
         }
-        x = _swap(_swap(x) + P);
         assembly {
-            mstore(add(hints, 32), x)
+            mstore(add(hints, 32), add(x, P))
         }
         _rejectsWith(f, err);
-        x = _swap(_swap(x) - P);
         assembly {
             mstore(add(hints, 32), x)
         }

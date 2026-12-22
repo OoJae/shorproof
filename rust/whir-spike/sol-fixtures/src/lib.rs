@@ -1,10 +1,14 @@
 //! What the Solidity WHIR verifiers need to know about the reference's parameters, and how fixtures are written.
 //! Shared by this exporter and by `../prover`.
 
-use std::fmt::Write as _;
+use std::{
+    borrow::Cow,
+    fmt::Write as _,
+    sync::{Arc, LazyLock},
+};
 
 use ark_ff::{BigInteger, Field, PrimeField};
-use sha3::Keccak256;
+use sha3::{Digest, Keccak256};
 use spongefish::instantiations::Hash as DigestSponge;
 use whir::{
     algebra::{
@@ -12,6 +16,8 @@ use whir::{
         fields::{Field256, FieldWithSize},
     },
     bits::Bits,
+    engines::{Engine, EngineId},
+    hash::{Hash, HashEngine, ENGINES},
     protocols::{
         irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
         proof_of_work::Config as PowConfig,
@@ -24,6 +30,56 @@ pub type M = Identity<Field256>;
 pub type F = Field256;
 /// The transcript: spongefish's bridge over Ethereum's keccak256.
 pub type Sponge = DigestSponge<Keccak256>;
+
+/// The hash of the Merkle trees and the grinding: keccak256 in the EVM's byte order.
+///
+/// The reference writes a field element as 32 little-endian bytes, and the EVM reads a word big-endian, so a verifier
+/// on chain would have to reverse every element it opens, at about 130 gas each. This engine reverses every 32-byte
+/// word of its input before hashing, and the digest after. Holding each digest reversed, the verifier then sees
+/// leaf = keccak256(the row's elements as big-endian words) and node = keccak256(left | right), with no reversing.
+/// `evm_hints` reverses the hints' words to match. Everything it hashes is a whole number of words.
+pub struct EvmKeccak;
+
+impl HashEngine for EvmKeccak {
+    fn name(&self) -> Cow<'_, str> {
+        "shorproof/keccak256-evm-words".into()
+    }
+
+    fn supports_size(&self, size: usize) -> bool {
+        size % 32 == 0
+    }
+
+    fn hash_many(&self, size: usize, input: &[u8], output: &mut [Hash]) {
+        assert!(size % 32 == 0 && input.len() == size * output.len(), "whole words only");
+        let mut words = vec![0u8; size];
+        for (i, out) in output.iter_mut().enumerate() {
+            words.copy_from_slice(&input[i * size..(i + 1) * size]);
+            words.chunks_exact_mut(32).for_each(<[u8]>::reverse);
+            out.0 = Keccak256::digest(&words).into();
+            out.0.reverse();
+        }
+    }
+}
+
+/// Registers EvmKeccak with the reference, once, and returns its id for `Params::hash`.
+pub fn evm_keccak() -> EngineId {
+    static ID: LazyLock<EngineId> = LazyLock::new(|| {
+        let engine = Arc::new(EvmKeccak);
+        let id = engine.engine_id();
+        ENGINES.register(engine);
+        id
+    });
+    *ID
+}
+
+/// The hints as the Solidity verifiers read them. They are only opened rows and Merkle siblings, 32 bytes each, so
+/// reversing every word makes the rows big-endian and the siblings EvmKeccak's digests as the verifier holds them.
+pub fn evm_hints(hints: &[u8]) -> Vec<u8> {
+    assert_eq!(hints.len() % 32, 0, "hints are whole words");
+    let mut out = hints.to_vec();
+    out.chunks_exact_mut(32).for_each(<[u8]>::reverse);
+    out
+}
 
 /// What the Solidity verifier needs to know about one committed code and the step that opens it.
 pub struct Code {

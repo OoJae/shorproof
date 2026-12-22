@@ -3,19 +3,20 @@
 [WHIR.md](WHIR.md) measured the commitment half of a hash-based proof. This page covers the other half: how a circuit's rules become something WHIR can prove, with zero-knowledge, and what a complete proof costs.
 
 **Status: working in a spike. A prover, native or in a browser, makes complete proofs of all four circuits, and a Solidity verifier checks them.**
-- **Measured:** proof sizes, verification gas in forge and (for joinsplit and batch) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
+- **Measured:** proof sizes, verification gas in forge and (for the previous versions of joinsplit and batch) on testnet, proving time on a laptop (natively and in Chrome) and on an iPhone, and a whole private transfer through the real `Pool` contract in a local test.
 - **Checked:** every honest proof is accepted, and 29 kinds of dishonest proof are rejected (see "What has been checked").
 - **Not done:** a pool that uses these proofs on testnet, a wallet that makes them, an audit, and a cryptographer's review of the zero-knowledge argument. The verifier must not guard a real pool before those.
 
 ## Short answer
 
 - **A complete 128-bit proof of a private transfer is about 72 KB,** so it fits in one transaction (the limit is about 94 KB). It uses no elliptic curves, only keccak.
-- **A transfer should cost about a fifth less gas than today.** Through the real pool it takes **3.64M gas** in forge. Real transfers on testnet use 4.64M. Verifying the proof alone took 2.92M on testnet, against 3.64M for today's UltraHonk proof.
+- **A transfer should cost about 28% less gas than today.** Through the real pool it takes **3.33M gas** in forge. Real transfers on testnet use 4.64M. Verifying the proof alone took 2.92M on testnet, against 3.64M for today's UltraHonk proof. That price is set by the proof's size, which the latest changes left alone.
 - **Proving a transfer in the browser takes about 0.4 s on a 10-core laptop,** and 1.6 s on one thread, with 168–189 MB of memory. Today's UltraHonk proof takes about 0.3 s and 0.8 s there. On an iPhone 17 Pro Max it takes **0.9 s** on four threads.
 - **Our circuits are much smaller than we assumed.** WHIR.md took UltraHonk's shape, about 2^17 values. Laid out directly, joinsplit, swap and order each fit in **2^14 values** and batch in 2^15.
 - **Hiding can be cheap at that size.** Committing a random twin next to the witness costs about 8 KB. The reference's own zero-knowledge mode would cost 71 KB. (WHIR.md's figures left zero-knowledge out.)
 - **No commitment to the circuit.** The verifier evaluates the circuit's fixed part itself, for 0.22M gas, which removes a roughly 31 KB opening.
-- **Batch is no longer the outlier.** Its 16 orders have the same constraints, so the verifier evaluates them once for all 16. A transaction that only verifies a batch costs **3.35M gas**, on testnet as in forge, against 6.04M before and 2.92M for a joinsplit. A whole batch would come to about 4.6M, a little under today's 4.87M, but that is an estimate.
+- **Batch is no longer the outlier.** Its 16 orders have the same constraints, so the verifier evaluates them once for all 16. A transaction that only verifies a batch costs **3.35M gas**, on testnet as in forge, against 6.04M before and 2.92M for a joinsplit. A whole batch would come to about 4.3M, against today's 4.87M, but that is an estimate.
+- **WHIR's own checks are a quarter cheaper.** Hashing the Merkle trees in the EVM's byte order, computing tables once at deployment, and tighter loops cut them from 1.13M to 0.82M gas on a joinsplit. The proof's size and WHIR's parameters are unchanged. This version isn't on testnet.
 
 ## What the circuits contain
 
@@ -125,15 +126,15 @@ All at 128 bits, rate 1/64, with a 20-bit grinding cap. The security level is th
 
 | | Proof | Verifier execution | Transaction that only verifies |
 |---|---|---|---|
-| Joinsplit | 72.5 KB | 1.46M | **2.92M** |
-| Joinsplit, another transfer | 71.6 KB | 1.45M | 2.89M |
-| Swap | 72.7 KB | 1.65M | 2.93M |
-| Order | 71.5 KB | 1.66M | 2.89M |
-| Batch | 82.9 KB | 1.80M | 3.35M |
+| Joinsplit | 72.2 KB | 1.16M | **2.91M** |
+| Joinsplit, another transfer | 72.3 KB | 1.16M | 2.91M |
+| Swap | 72.7 KB | 1.35M | 2.94M |
+| Order | 72.0 KB | 1.37M | 2.91M |
+| Batch | 84.2 KB | 1.48M | 3.40M |
 
-- All five transactions now pay the calldata floor, the minimum price for their size. Without the floor, joinsplit would cost 2.64M and batch 3.15M. A whole transfer does enough other work to be above the floor, so there execution still sets the price.
-- Proof size varies with which rows are opened. Over 50 joinsplit proofs it ran from 71.0 to 72.7 KB, with a median of 71.9 KB.
-- Of joinsplit's 1.46M, WHIR takes 1.13M, the circuit's fixed part 0.22M, and the rest of the argument about 0.11M.
+- All five transactions pay the calldata floor, the minimum price for their size. Without the floor, joinsplit would cost 2.33M and batch 2.85M. A whole transfer does enough other work to be above the floor, so there execution still sets the price.
+- Proof size varies with which rows are opened. Over 50 joinsplit proofs it ran from 71.0 to 72.7 KB, with a median of 71.9 KB. These fixtures are new proofs, because the Merkle hash changed: batch's opened rows happen to share fewer siblings than before, so its proof grew from 82.9 KB to 84.2 KB and its floor from 3.35M to 3.40M.
+- Of joinsplit's 1.16M, WHIR takes 0.82M, the circuit's fixed part 0.22M, and the rest of the argument about 0.12M.
 - Batch's slots added about 650 gas to the other circuits' verification, mostly from how the compiler lays out the code once the slots' code is there. Their charges are unchanged, because they pay the floor.
 - Today's UltraHonk verifier used 3.64M in the same kind of transaction on testnet ([PHASE0.md](PHASE0.md)).
 
@@ -150,7 +151,24 @@ Joinsplit's table also shrank from 37 KB to 4 KB.
 
 Batch went from 3.23M to 0.40M with the slots alone.
 
-**On testnet** (chain 46630), every proof was charged exactly what forge predicted. The joinsplit proofs were sent on 2026-12-19 and the batch proof on 2026-12-22:
+**Cheaper WHIR.** Checking WHIR's openings took 1.13M of joinsplit's 1.46M. Seven changes to the verifier cut that to 0.82M, without changing the proof's size or WHIR's parameters. Measured one after another, on joinsplit:
+
+| Change | Gas saved |
+|---|---|
+| Hash the Merkle trees in the EVM's byte order | 172k |
+| Compute the query points' tables when the verifier is deployed | 35k |
+| Read opened rows four elements at a time | 33k |
+| Keep each Merkle node's position next to its hash | 21k |
+| Add up the query terms two points at a time | 20k |
+| Sort the queries by sending each to the slot its row picks | 11k |
+| Check the final polynomial two points at a time | 9k |
+
+- **The byte order.** The reference writes a field element as 32 little-endian bytes, and the EVM reads words big-endian, so the verifier reversed every element it opened, at about 130 gas each. The Merkle trees and the grinding now use EvmKeccak, a hash engine `rust/whir-spike/sol-fixtures` registers with the reference. It is keccak256 with every 32-byte word of its input reversed, and its digest reversed. Holding digests reversed, the verifier sees a leaf as keccak256 of its row as the EVM reads it, and a node as keccak256 of its two children, so nothing it opens needs reversing. The hints are the reference's with every word reversed.
+- **EvmKeccak binds as keccak256 does,** since it is keccak256 of an encoding that can be undone. It is still a change to the hash, so it belongs in the review. The reference verifier checks every proof before it's written, with EvmKeccak registered.
+- **Merkle paths are now the largest part,** 0.34M of WHIR's 0.82M: about 270 gas per hash, of which keccak256 itself is 42. That loop is close to as cheap as this kind of code gets.
+- **Deploying costs more.** The tables are kept as a second contract's code, about 10 KB, so a joinsplit verifier now takes 8.9M gas to deploy in forge, against 5.77M on testnet before. The verifier's own code is 23,523 bytes, under the 24,576-byte limit Ethereum sets.
+
+**On testnet** (chain 46630), every proof was charged exactly what forge predicted. These are the versions before the cheaper WHIR: the current verifier uses EvmKeccak, so its proofs differ, and it hasn't been deployed. The joinsplit proofs were sent on 2026-12-19 and the batch proof on 2026-12-22:
 
 | | Testnet gas | Forge | First version, testnet |
 |---|---|---|---|
@@ -171,13 +189,13 @@ Batch went from 3.23M to 0.40M with the slots alone.
 | Part | Gas |
 |---|---|
 | Base fee and calldata | 1.18M |
-| Verifier | 1.46M |
+| Verifier | 1.16M |
 | The pool's own work | 1.00M |
-| **Total** | **3.64M** |
+| **Total** | **3.33M** |
 
-Today's transfers use 4.64M on testnet. In forge the same transfer with its UltraHonk proof takes only 3.46M, because Robinhood Chain charges 1.16M more than a local EVM for that verifier's elliptic-curve operations ([PHASE0.md](PHASE0.md)). The hash-based verifier uses none of those. It costs the same on testnet as in forge, so we expect 3.64M to hold there too, but a whole transfer hasn't been measured.
+Today's transfers use 4.64M on testnet. In forge the same transfer with its UltraHonk proof takes only 3.46M, because Robinhood Chain charges 1.16M more than a local EVM for that verifier's elliptic-curve operations ([PHASE0.md](PHASE0.md)). The hash-based verifier uses none of those. It costs the same on testnet as in forge, so we expect 3.33M to hold there too, but a whole transfer hasn't been measured.
 
-Adding the rest of today's transactions to the verifier's cost, a swap would come to about 4.1M (4.87M today), an order to 3.8M (4.57M) and a batch to 4.6M (4.87M). These three are estimates.
+Adding the rest of today's transactions to the verifier's cost, a swap would come to about 3.8M (4.87M today), an order to 3.5M (4.57M) and a batch to 4.3M (4.87M). These three are estimates.
 
 The two rates compared before building:
 
@@ -186,7 +204,7 @@ The two rates compared before building:
 | 2^14 witness with its twin, rate 1/64 | 69.5 KB | 1.13M |
 | 2^14 witness with its twin, rate 1/32 | 75.3 KB | 1.23M |
 
-**Where to save gas next.** WHIR itself is now most of every circuit's verification: 1.13M of joinsplit's 1.46M, and about 1.3M of batch's 1.80M.
+**Where to save gas next.** WHIR is still most of every circuit's verification: 0.82M of joinsplit's 1.16M. The largest saving we know of left is in the protocol rather than the code. The reference commits to the last folded vector, then sends it in the clear and checks 17 rows of that commitment against it. The WHIR paper's original final round checks the clear vector against the previous round's openings instead. Dropping the commitment would save roughly 7.5 KB of proof and 0.2M gas on a transfer (an estimate). But it changes the reference's protocol, so it needs its own soundness argument and a fork of the reference's prover.
 
 **These times were measured with the first version.** Everything below was timed before the Merkle levels got their own rule. The vector sizes, the proof format and the WHIR parameters haven't changed, so we don't expect the times to be very different.
 
@@ -248,12 +266,13 @@ The two rates compared before building:
 
 **The prover and the verifier.**
 - **Three implementations agree.** The contract gets φ from the circuit's table, the Rust verifier from its full definition, and the model both ways.
-- **The browser makes the same proofs.** With a fixed seed, the laptop's browser proofs of all four circuits are byte-identical to the native ones. That was repeated for the current version. With the first version, all 50 from the iPhone matched too.
+- **The browser makes the same proofs.** With a fixed seed, the laptop's browser proofs of all four circuits are byte-identical to the native ones. That was repeated after the Merkle change, but not yet with EvmKeccak, which the browser build shares with the native one. With the first version, all 50 from the iPhone matched too.
 - **Proofs with real randomness pass too.** The first version's Solidity verifiers, on a local chain, accepted 15 of 15 proofs made with the browser's own randomness, all different, and rejected 30 of 30 altered copies.
 - **Dishonest provers fail.** Each of 29 departs from the protocol in one place and is honest everywhere else: a wrong S-box, digit, product, range-check digit or permutation input, a Merkle level that hashes something other than its node, a Merkle bit that isn't a bit, a changed constant cell, another root or amount, changed sumcheck messages, each of the six final values, and the twin's claim. Six of them are on batch, aimed at slot 9 rather than the slot the table lists: a range-check digit, a product and a permutation input in its rows, a free digit of 4, its order, and one of the batch's totals. Both verifiers reject all of them.
-- **Tampering fails.** Flipping the lowest bit of any byte of a proof, 29,664 in turn, is rejected. So are another transfer's inputs, inputs at or above the modulus, another circuit's table and truncated or extended proofs.
+- **Tampering fails.** Flipping the lowest bit of any byte of a proof, 29,312 in turn, is rejected. So are another transfer's inputs, inputs at or above the modulus, another circuit's table and truncated or extended proofs.
 - **The pool's protections still hold.** With a hash-based proof, a transfer can't be replayed, or redirected to another recipient, amount, nullifier or output.
 - **The tests catch broken verifiers.** We removed or altered the contract's checks and terms one at a time, 90 in all, 25 of them in the slots' code. Each made a test fail, except for one length check, in two places, that another check already covers.
+- **And the cheaper WHIR code.** 24 more, in the code those changes touched: the byte order, the row loops, the sorting, the Merkle loop, the stored tables, the query terms and the final check. 23 made a test fail. The one that didn't checks only half of the final polynomial's points. Every test proof is either right at all of them or wrong at nearly all, so a test would need a prover whose last commitment is wrong at a few rows only. Two new small proofs, with rows of two and of four, cover the loops' other paths.
 
 ## Alternatives
 

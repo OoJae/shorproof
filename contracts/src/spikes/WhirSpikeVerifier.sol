@@ -12,10 +12,14 @@ import {WhirField} from "./WhirField.sol";
 /// commit 933192ec) in standard, non-zero-knowledge mode:
 ///
 /// - Field: BN254's scalar field, the one our Noir circuits use.
-/// - Hash: keccak256 for the Merkle trees, the grinding and the Fiat-Shamir transcript. The reference
-///   defaults to a TurboSHAKE128 transcript; rust/whir-spike/sol-fixtures runs it over keccak256 instead,
-///   through the transcript library's own digest bridge.
-/// - Encoding: field elements are 32 little-endian bytes, as the reference writes them.
+/// - Transcript: keccak256. The reference defaults to TurboSHAKE128; rust/whir-spike/sol-fixtures runs it over
+///   keccak256 instead, through the transcript library's own digest bridge.
+/// - Merkle trees and grinding: EvmKeccak, a hash engine rust/whir-spike/sol-fixtures adds to the reference. It is
+///   keccak256 with every 32-byte word of its input reversed, and its digest reversed. Held reversed, a leaf is
+///   keccak256 of its row as big-endian words and a node keccak256 of its two children, so nothing opened needs
+///   reversing here.
+/// - Encoding: field elements in narg are 32 little-endian bytes, as the reference writes them. The hints are the
+///   reference's with every word reversed: rows of big-endian elements, and siblings as this contract holds them.
 ///
 /// The proof has two parts. `narg` holds the messages that go through the transcript: Merkle roots,
 /// sumcheck polynomials, out-of-domain answers, grinding nonces, and the final vector. `hints` holds the
@@ -71,6 +75,10 @@ abstract contract WhirOpening is WhirField {
     uint256 internal immutable C4;
     uint256 internal immutable C5;
     uint256 internal immutable C6;
+    /// The query points' tables (see _points), computed here and kept as a contract's code.
+    address internal immutable POINTS;
+    /// Where code i's tables start in that code, after its first byte: 16 bits each.
+    uint256 internal immutable POINTS_AT;
 
     /// Verifier state. Positions into calldata and memory are byte offsets.
     struct S {
@@ -112,6 +120,48 @@ abstract contract WhirOpening is WhirField {
         VARIABLES = uint256(codes[0].logMessage) + codes[0].fold;
         LAST = len - 1;
         (C0, C1, C2, C3, C4, C5, C6) = (w[0], w[1], w[2], w[3], w[4], w[5], w[6]);
+
+        uint256 size;
+        uint256 at;
+        for (uint256 i; i < len; ++i) {
+            at |= size << (16 * i);
+            size += 512 * ((uint256(codes[i].logDomain) + 3) / 4);
+        }
+        bytes memory blob = new bytes(size);
+        for (uint256 i; i < len; ++i) {
+            uint256 to;
+            assembly { to := add(add(blob, 32), and(shr(shl(4, i), at), 0xffff)) }
+            _tables(codes[i].logDomain, codes[i].logMessage, to);
+        }
+        POINTS = _deployData(blob);
+        POINTS_AT = at;
+    }
+
+    /// For each 4 bits of a code's row numbers, the 16 powers of its generator they can stand for (see _points).
+    function _tables(uint256 logD, uint256 logM, uint256 tables) internal pure {
+        assembly {
+            {
+                let g := ROOT28
+                for { let j := logD } lt(j, 28) { j := add(j, 1) } { g := mulmod(g, g, P) }
+                // Exponent bit e is row-number bit e - (logD - logM), mod logD. Entry 2^b of table t is the
+                // power for row-number bit 4t + b.
+                for { let e := 0 } lt(e, logD) { e := add(e, 1) } {
+                    let bit := mod(add(e, logM), logD)
+                    mstore(add(add(tables, shl(9, shr(2, bit))), shl(5, shl(and(bit, 3), 1))), g)
+                    g := mulmod(g, g, P)
+                }
+            }
+            for { let t := 0 } lt(shl(2, t), logD) { t := add(t, 1) } {
+                let tab := add(tables, shl(9, t))
+                mstore(tab, 1)
+                for { let b := 32 } lt(b, 512) { b := shl(1, b) } {
+                    let p := mload(add(tab, b))
+                    for { let e := 32 } lt(e, b) { e := add(e, 32) } {
+                        mstore(add(tab, add(b, e)), mulmod(mload(add(tab, e)), p, P))
+                    }
+                }
+            }
+        }
     }
 
     /// Verify the opening of the commitment narg starts with, for the claim in s.sum. What's left is for the
@@ -219,25 +269,41 @@ abstract contract WhirOpening is WhirField {
         for (uint256 j; j < size; ++j) {
             _store(v, j, _element(s));
         }
-        uint256 xs = s.xs = _alloc(q);
-        uint256 ys = s.ys = _alloc(q);
+        uint256 xs = s.xs = _alloc(q + 1);
+        uint256 ys = s.ys = _alloc(q + 1);
         _store(s.weights = _alloc(1), 0, 1);
         _queries(s, LAST, c, false);
-        bool ok = true;
-        assembly {
-            let top := add(v, shl(5, sub(size, 1)))
-            for { let j := 0 } lt(j, q) { j := add(j, 1) } {
-                let x := mload(add(xs, shl(5, j)))
-                let acc := mload(top)
-                for { let p := sub(top, 32) } iszero(lt(p, v)) { p := sub(p, 32) } {
-                    acc := addmod(mulmod(acc, x, P), mload(p), P)
-                }
-                ok := and(ok, eq(acc, mload(add(ys, shl(5, j)))))
-            }
-        }
-        if (!ok) revert FinalVector();
+        if (!_matches(v, size, xs, ys, q)) revert FinalVector();
         _sumcheck(s, m, uint64(c >> 64));
         return _fold(v, size, s.r + 32 * (s.nr - m));
+    }
+
+    /// Whether the polynomial whose `size` coefficients are at v takes the values ys at the points xs. Two points at a
+    /// time; xs and ys need one spare word.
+    function _matches(uint256 v, uint256 size, uint256 xs, uint256 ys, uint256 q)
+        internal
+        pure
+        returns (bool ok)
+    {
+        ok = true;
+        assembly {
+            let top := add(v, shl(5, sub(size, 1)))
+            // Room for an odd one out: its partner repeats it.
+            mstore(add(xs, shl(5, q)), mload(add(xs, shl(5, sub(q, 1)))))
+            mstore(add(ys, shl(5, q)), mload(add(ys, shl(5, sub(q, 1)))))
+            for { let j := 0 } lt(j, q) { j := add(j, 2) } {
+                let x := mload(add(xs, shl(5, j)))
+                let y := mload(add(xs, shl(5, add(j, 1))))
+                let a := mload(top)
+                let b := a
+                for { let p := sub(top, 32) } iszero(lt(p, v)) { p := sub(p, 32) } {
+                    let c := mload(p)
+                    a := addmod(mulmod(a, x, P), c, P)
+                    b := addmod(mulmod(b, y, P), c, P)
+                }
+                ok := and(ok, and(eq(a, mload(add(ys, shl(5, j)))), eq(b, mload(add(ys, shl(5, add(j, 1)))))))
+            }
+        }
     }
 
     /// `rounds` steps of quadratic sumcheck. Each sends h(0) and the leading coefficient of h; the middle one
@@ -300,20 +366,28 @@ abstract contract WhirOpening is WhirField {
         }
     }
 
-    /// A nonce passes when keccak(challenge | nonce | zeros), read as a little-endian u64, is below the limit.
+    /// A nonce passes when the hash of challenge | nonce | zeros, read as a little-endian u64, is below the limit.
+    /// The hash is EvmKeccak (see the contract's notes), so that is keccak(reversed challenge | nonce as a word),
+    /// reversed: its low 64 bits.
     function _grind(S memory s, uint256 limit) internal pure {
         if (limit == NO_GRINDING) return;
         _squeeze(s, 32);
         uint256 off = s.np;
-        uint256 challenge = s.squeezed;
+        uint256 challenge;
+        uint256 nonce;
+        assembly {
+            challenge := mload(mload(add(s, 0x40)))
+            nonce := shl(192, shr(192, calldataload(off)))
+        }
+        (challenge, nonce) = (_reverse(challenge), _reverse(nonce));
         uint256 h;
         assembly {
-            mstore(0, mload(challenge))
-            mstore(32, shl(192, shr(192, calldataload(off))))
+            mstore(0, challenge)
+            mstore(32, nonce)
             h := keccak256(0, 64)
         }
         s.np = off + 8;
-        if (_swap(h) & type(uint64).max >= limit) revert Grinding();
+        if (h & type(uint64).max >= limit) revert Grinding();
     }
 
     /// 64 squeezed bytes, read as a little-endian integer, reduced mod P.
@@ -354,57 +428,48 @@ abstract contract WhirOpening is WhirField {
         return (x >> 128) | (x << 128);
     }
 
+    /// _swap for calls made a few times a proof. The compiler would copy all of _swap into each; through a pointer it
+    /// cannot, which keeps the code short.
+    function _reverse(uint256 x) internal pure returns (uint256) {
+        function(uint256) internal pure returns (uint256) f = _swap;
+        return f(x);
+    }
+
     function _le64(uint256 x) internal pure returns (bytes8) {
-        return bytes8(uint64(_swap(x) >> 192));
+        return bytes8(uint64(_reverse(x) >> 192));
     }
 
     // ---------------------------------------------------------------- queries
 
     /// Grind, draw rows of code i, check them against s.root, and write each row's point to s.xs and its
     /// weighted sum to s.ys. `batch` also draws the challenge that combines them, from the same squeeze.
-    function _queries(S memory s, uint256 i, uint256 c, bool batch) internal pure returns (uint256 gamma) {
+    function _queries(S memory s, uint256 i, uint256 c, bool batch) internal view returns (uint256 gamma) {
         _grind(s, uint64(c >> 128));
         uint256 q = (c >> 24) & 0xffff;
         uint256 width = ((c & 0xff) + 7) / 8;
         _squeeze(s, q * width + (batch ? 64 : 0));
         if (batch) gamma = _challenge(s.squeezed + q * width);
-        uint256 keys = _alloc(q + 1);
-        uint256 hashes = _alloc(2 * q);
-        _points(c, s.squeezed, q, keys, s.xs);
-        _rows(s, 1 << ((c >> 16) & 0xff), q, hashes + 32 * q);
-        q = _sort(i, keys, hashes, q);
-        if (_merkle(s, keys, hashes, q, c & 0xff) != s.root) revert MerkleRoot(i);
+        uint256 keys = _alloc(q);
+        uint256 leaves = _alloc(q);
+        uint256 pairs = _alloc(2 * q + 2);
+        _points(c, i, s.squeezed, q, keys, s.xs);
+        _rows(s, 1 << ((c >> 16) & 0xff), q, leaves);
+        q = _sort(i, keys, leaves, pairs, q, c & 0xff);
+        // The transcript holds the root as the reference writes it, which is reversed.
+        if (_merkle(s, pairs, q, c & 0xff) != _reverse(s.root)) revert MerkleRoot(i);
     }
 
     /// Row numbers, big-endian in `width` bytes each, and their points. Row number u·2^logMessage + v sits at
     /// g^(u + v·2^(logDomain - logMessage)): the exponent is the row number's bits, rotated. The powers come
-    /// from one 16-entry table per 4 bits. keys[j] = row number << 16 | j.
-    function _points(uint256 c, uint256 from, uint256 q, uint256 keys, uint256 xs) internal pure {
-        uint256 tables = _alloc(16 * 6);
+    /// from code i's tables, one per 4 bits. keys[j] = row number << 16 | j.
+    function _points(uint256 c, uint256 i, uint256 from, uint256 q, uint256 keys, uint256 xs) internal view {
+        uint256 n = ((c & 0xff) + 3) / 4;
+        uint256 tables = _alloc(16 * n);
+        address a = POINTS;
+        uint256 at = (POINTS_AT >> (16 * i)) & 0xffff;
         assembly {
+            extcodecopy(a, tables, add(1, at), shl(9, n))
             let logD := and(c, 0xff)
-            let logM := and(shr(8, c), 0xff)
-            {
-                let g := ROOT28
-                for { let j := logD } lt(j, 28) { j := add(j, 1) } { g := mulmod(g, g, P) }
-                // Exponent bit e is row-number bit e - (logD - logM), mod logD. Entry 2^b of table t is the
-                // power for row-number bit 4t + b.
-                for { let e := 0 } lt(e, logD) { e := add(e, 1) } {
-                    let bit := mod(add(e, logM), logD)
-                    mstore(add(add(tables, shl(9, shr(2, bit))), shl(5, shl(and(bit, 3), 1))), g)
-                    g := mulmod(g, g, P)
-                }
-            }
-            for { let t := 0 } lt(shl(2, t), logD) { t := add(t, 1) } {
-                let tab := add(tables, shl(9, t))
-                mstore(tab, 1)
-                for { let b := 32 } lt(b, 512) { b := shl(1, b) } {
-                    let p := mload(add(tab, b))
-                    for { let e := 32 } lt(e, b) { e := add(e, 32) } {
-                        mstore(add(tab, add(b, e)), mulmod(mload(add(tab, e)), p, P))
-                    }
-                }
-            }
             let width := shr(3, add(logD, 7))
             let shift := sub(256, shl(3, width))
             let mask := sub(shl(logD, 1), 1)
@@ -423,7 +488,7 @@ abstract contract WhirOpening is WhirField {
         }
     }
 
-    /// Hash each opened row into its leaf and take its weighted sum.
+    /// Hash each opened row into its leaf and take its weighted sum. Rows are big-endian words.
     function _rows(S memory s, uint256 cols, uint256 q, uint256 leaves) internal pure {
         uint256 weights = s.weights;
         uint256 ys = s.ys;
@@ -438,15 +503,34 @@ abstract contract WhirOpening is WhirField {
                 leaves := add(leaves, 32)
                 off := add(off, len)
                 let acc := 0
-                for { let e := 0 } lt(e, len) { e := add(e, 32) } {
-                    let x := mload(add(buf, e))
-                    x := or(and(shr(8, x), M8), shl(8, and(x, M8)))
-                    x := or(and(shr(16, x), M16), shl(16, and(x, M16)))
-                    x := or(and(shr(32, x), M32), shl(32, and(x, M32)))
-                    x := or(and(shr(64, x), M64), shl(64, and(x, M64)))
-                    x := or(shr(128, x), shl(128, x))
-                    ok := and(ok, lt(x, P))
-                    acc := addmod(acc, mulmod(x, mload(add(weights, e)), P), P)
+                switch cols
+                case 1 {
+                    // Only the last code has rows of one, and _last gives them the weight 1.
+                    acc := mload(buf)
+                    ok := and(ok, lt(acc, P))
+                }
+                default {
+                    // Four at a time, then two: each product is below P, so four of them sum within a word.
+                    let e := 0
+                    for {} lt(add(e, 96), len) { e := add(e, 128) } {
+                        let a := add(buf, e)
+                        let w := add(weights, e)
+                        let x := mload(a)
+                        let y := mload(add(a, 32))
+                        let z := mload(add(a, 64))
+                        let v := mload(add(a, 96))
+                        ok := and(ok, and(and(lt(x, P), lt(y, P)), and(lt(z, P), lt(v, P))))
+                        x := add(mulmod(x, mload(w), P), mulmod(y, mload(add(w, 32)), P))
+                        x := add(x, add(mulmod(z, mload(add(w, 64)), P), mulmod(v, mload(add(w, 96)), P)))
+                        acc := addmod(acc, x, P)
+                    }
+                    if lt(e, len) {
+                        let x := mload(add(buf, e))
+                        let y := mload(add(buf, add(e, 32)))
+                        ok := and(ok, and(lt(x, P), lt(y, P)))
+                        x := mulmod(x, mload(add(weights, e)), P)
+                        acc := addmod(acc, add(x, mulmod(y, mload(add(weights, add(e, 32))), P)), P)
+                    }
                 }
                 mstore(ys, acc)
             }
@@ -455,79 +539,105 @@ abstract contract WhirOpening is WhirField {
         if (!ok) revert NotInField();
     }
 
-    /// Sort the queries by row number and drop repeats, which must agree. On return keys holds row numbers
-    /// and hashes their leaves (read from hashes + 32 q, in query order). Returns how many are left.
-    function _sort(uint256 i, uint256 keys, uint256 hashes, uint256 q) internal pure returns (uint256 n) {
+    /// Sort the queries by row number and drop repeats, which must agree. Writes (row number, leaf) pairs in order to
+    /// `pairs`, taking the leaves from `leaves` in query order. Returns how many pairs there are.
+    ///
+    /// Rows are uniformly random, so each query goes straight to the slot its row's top bits pick, in a table with
+    /// about as many slots as there are queries, and moves past larger ones there. The table stays in order (an
+    /// ordered hash table with linear probing), so reading it off gives the sorted list. The q slots past the end
+    /// catch what would otherwise wrap around.
+    function _sort(uint256 i, uint256 keys, uint256 leaves, uint256 pairs, uint256 q, uint256 logD)
+        internal
+        pure
+        returns (uint256 n)
+    {
+        uint256 bits = 1;
+        while (1 << bits < q && bits < logD) ++bits;
+        uint256 slots = (1 << bits) + q;
+        uint256 table = _alloc(slots);
         bool ok = true;
         assembly {
-            let end := add(keys, shl(5, q))
-            for { let p := add(keys, 32) } lt(p, end) { p := add(p, 32) } {
-                // Binary insertion: everything before p is in order.
-                let key := mload(p)
-                let lo := keys
-                for { let hi := p } lt(lo, hi) {} {
-                    let mid := add(lo, shl(5, shr(6, sub(hi, lo))))
-                    switch lt(mload(mid), key)
-                    case 1 { lo := add(mid, 32) }
-                    default { hi := mid }
+            calldatacopy(table, calldatasize(), shl(5, slots))
+            let shift := add(16, sub(logD, bits))
+            for {
+                let p := keys
+                let end := add(keys, shl(5, q))
+            } lt(p, end) { p := add(p, 32) } {
+                // Plus one, so that an empty slot is zero. Query numbers are below 2^16 - 1, so the row is unchanged.
+                let key := add(mload(p), 1)
+                let at := add(table, shl(5, shr(shift, key)))
+                for {} 1 {} {
+                    let held := mload(at)
+                    if iszero(held) { break }
+                    if gt(held, key) {
+                        mstore(at, key)
+                        key := held
+                    }
+                    at := add(at, 32)
                 }
-                mcopy(add(lo, 32), lo, sub(p, lo))
-                mstore(lo, key)
+                mstore(at, key)
             }
-            let leaves := add(hashes, shl(5, q))
             let last := not(0)
-            for { let p := keys } lt(p, end) { p := add(p, 32) } {
+            let w := pairs
+            for {
+                let p := table
+                let end := add(table, shl(5, slots))
+            } lt(p, end) { p := add(p, 32) } {
                 let key := mload(p)
-                let leaf := mload(add(leaves, shl(5, and(key, 0xffff))))
-                key := shr(16, key)
-                switch eq(key, last)
-                case 1 { ok := and(ok, eq(leaf, mload(add(hashes, shl(5, sub(n, 1)))))) }
-                default {
-                    mstore(add(keys, shl(5, n)), key)
-                    mstore(add(hashes, shl(5, n)), leaf)
-                    n := add(n, 1)
-                    last := key
+                if key {
+                    key := sub(key, 1)
+                    let leaf := mload(add(leaves, shl(5, and(key, 0xffff))))
+                    key := shr(16, key)
+                    switch eq(key, last)
+                    case 1 { ok := and(ok, eq(leaf, mload(sub(w, 32)))) }
+                    default {
+                        mstore(w, key)
+                        mstore(add(w, 32), leaf)
+                        w := add(w, 64)
+                        last := key
+                    }
                 }
             }
+            n := shr(6, sub(w, pairs))
         }
         if (!ok) revert MerkleRoot(i);
     }
 
-    /// The root above n distinct, sorted leaves. Missing siblings come from hints, level by level from the
-    /// leaves up and left to right. keys needs room for one more word, which ends the list.
-    function _merkle(S memory s, uint256 keys, uint256 hashes, uint256 n, uint256 depth)
+    /// The root above n distinct, sorted (row number, leaf) pairs. Missing siblings come from hints, level by level
+    /// from the leaves up and left to right. `pairs` needs room for one more pair, which ends the list.
+    function _merkle(S memory s, uint256 pairs, uint256 n, uint256 depth)
         internal
         pure
         returns (uint256 root)
     {
         uint256 off = s.hp;
         assembly {
-            let sentinel := not(0)
+            let end := add(pairs, shl(6, n))
             for {} depth { depth := sub(depth, 1) } {
-                mstore(add(keys, shl(5, n)), sentinel)
-                let from := 0
-                let to := 0
-                for { let end := shl(5, n) } lt(from, end) {} {
-                    let key := mload(add(keys, from))
+                mstore(end, not(0))
+                let w := pairs
+                for { let p := pairs } lt(p, end) {} {
+                    let key := mload(p)
                     let side := shl(5, and(key, 1))
-                    mstore(side, mload(add(hashes, from)))
-                    from := add(from, 32)
-                    switch eq(mload(add(keys, from)), xor(key, 1))
+                    mstore(side, mload(add(p, 32)))
+                    p := add(p, 64)
+                    // In order, so a sibling that was opened too is the next pair, and the node is a left child.
+                    switch eq(mload(p), xor(key, 1))
                     case 1 {
-                        mstore(32, mload(add(hashes, from)))
-                        from := add(from, 32)
+                        mstore(32, mload(add(p, 32)))
+                        p := add(p, 64)
                     }
                     default {
                         mstore(xor(side, 32), calldataload(off))
                         off := add(off, 32)
                     }
-                    mstore(add(keys, to), shr(1, key))
-                    mstore(add(hashes, to), keccak256(0, 64))
-                    to := add(to, 32)
+                    mstore(w, shr(1, key))
+                    mstore(add(w, 32), keccak256(0, 64))
+                    w := add(w, 64)
                 }
-                n := shr(5, to)
+                end := w
             }
-            root := mload(hashes)
+            root := mload(add(pairs, 32))
         }
         s.hp = off;
     }
@@ -565,28 +675,69 @@ abstract contract WhirOpening is WhirField {
     /// last challenge at i = 0.
     function _queryForms(S memory s) internal view returns (uint256 total) {
         uint256 n = VARIABLES;
-        uint256 r = s.r;
-        uint256 from = r;
-        for (uint256 i; i < LAST; ++i) {
-            uint256 g = s.groups + 96 * i;
-            from += 32 * ((_code(i) >> 16) & 0xff);
+        // Each challenge next to 1 - r_j, so that a factor is one product and one sum.
+        uint256 e = _alloc(2 * n);
+        {
+            uint256 r = s.r;
             assembly {
-                let xs := mload(g)
-                let gamma := mload(add(g, 64))
-                let acc := 0
-                for { let p := add(xs, shl(5, mload(add(g, 32)))) } gt(p, xs) {} {
-                    p := sub(p, 32)
-                    let x := mload(p)
-                    let t := 1
-                    for { let j := add(r, shl(5, n)) } gt(j, from) {} {
-                        j := sub(j, 32)
-                        // 1 + r (x - 1)
-                        t := mulmod(t, addmod(1, mulmod(mload(j), add(x, sub(P, 1)), P), P), P)
-                        x := mulmod(x, x, P)
-                    }
-                    acc := mulmod(addmod(acc, t, P), gamma, P)
+                for { let j := 0 } lt(j, n) { j := add(j, 1) } {
+                    let rj := mload(add(r, shl(5, j)))
+                    mstore(add(e, shl(6, j)), rj)
+                    mstore(add(e, add(shl(6, j), 32)), addmod(1, sub(P, rj), P))
                 }
-                total := addmod(total, acc, P)
+            }
+        }
+        uint256 from = e;
+        for (uint256 i; i < LAST; ++i) {
+            from += 64 * ((_code(i) >> 16) & 0xff);
+            (uint256 xs, uint256 count, uint256 gamma) = _group(s, i);
+            total = addmod(total, _checks(xs, count, gamma, from, e + 64 * n), P);
+        }
+    }
+
+    function _group(S memory s, uint256 i) internal pure returns (uint256 xs, uint256 count, uint256 gamma) {
+        uint256 g = s.groups + 96 * i;
+        assembly {
+            xs := mload(g)
+            count := mload(add(g, 32))
+            gamma := mload(add(g, 64))
+        }
+    }
+
+    /// Σ gamma^(k+1) Π_j (e[2j+1] + e[2j] x_k^(...)) over one round's checks, two points at a time.
+    function _checks(uint256 xs, uint256 count, uint256 gamma, uint256 from, uint256 top)
+        internal
+        pure
+        returns (uint256 acc)
+    {
+        assembly {
+            let p := add(xs, shl(5, count))
+            for {} gt(sub(p, xs), 32) {} {
+                p := sub(p, 64)
+                let x1 := mload(add(p, 32))
+                let x0 := mload(p)
+                let t1 := 1
+                let t0 := 1
+                for { let j := top } gt(j, from) {} {
+                    j := sub(j, 64)
+                    let rj := mload(j)
+                    let cj := mload(add(j, 32))
+                    t1 := mulmod(t1, addmod(cj, mulmod(rj, x1, P), P), P)
+                    x1 := mulmod(x1, x1, P)
+                    t0 := mulmod(t0, addmod(cj, mulmod(rj, x0, P), P), P)
+                    x0 := mulmod(x0, x0, P)
+                }
+                acc := mulmod(addmod(mulmod(addmod(acc, t1, P), gamma, P), t0, P), gamma, P)
+            }
+            if gt(p, xs) {
+                let x := mload(xs)
+                let t := 1
+                for { let j := top } gt(j, from) {} {
+                    j := sub(j, 64)
+                    t := mulmod(t, addmod(mload(add(j, 32)), mulmod(mload(j), x, P), P), P)
+                    x := mulmod(x, x, P)
+                }
+                acc := mulmod(addmod(acc, t, P), gamma, P)
             }
         }
     }
