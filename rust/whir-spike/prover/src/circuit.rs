@@ -29,7 +29,16 @@ const OUTPUTS: [[u64; 4]; 4] = [[5, 7, 1, 3], [4, 6, 1, 1], [1, 3, 5, 7], [1, 1,
 /// (position in the vector, coefficient) pairs. Constants multiply the cell that is fixed to 1.
 pub type Form = Vec<(usize, F)>;
 
+/// A row of slot 0 that stands for the same row of every slot k: (kind, row, block, coefficient), the kind being 0
+/// for the cell (row, block), 1 for row `row` of block 16 `block` + k, 2 for row 16 `row` + k of block `block`, and 3
+/// for a constant.
+type Template = Vec<(usize, usize, usize, F)>;
+
+/// A circuit can have this many slots with the same constraints, which the table lists once.
+const SLOTS: usize = 16;
+
 /// 2^log cells in a row, the j-th weighted by `weight * base^j`: digits in base 4, or the bits of a Merkle index.
+#[derive(Clone)]
 pub struct Run {
     pub start: usize,
     pub log: u32,
@@ -81,6 +90,8 @@ pub struct Circuit {
     node_constants: [F; 2],
     permutations: usize,
     digits: usize,
+    /// With slots, the digit cells in no range check, which are not in one stretch.
+    free_digits: Option<Vec<usize>>,
 }
 
 pub fn parse(hex: &str) -> F {
@@ -133,10 +144,17 @@ impl Circuit {
         let j: Value = serde_json::from_str(json).expect("json");
         let n = number(&j["n"]);
         let shape: Vec<usize> = array(&j["shape"]).iter().map(number).collect();
-        let [coefs, products, log_products, linear, digit_rows, log_digit_rows, sbox_row, input_row, masks, mask0, one, inputs, levels, wired, ranged] =
+        let [coefs, products, log_products, linear, digit_rows, log_digit_rows, sbox_row, input_row, masks, mask0, one, inputs, levels, wired, ranged, ref slot @ ..] =
             shape[..]
         else {
             panic!("shape")
+        };
+        let linear_rows = linear;
+        // A slot's product rows; a shape without slots leaves the field out.
+        let slots = match slot {
+            [] => 0,
+            [x] if *x != 0 => *x,
+            _ => panic!("shape"),
         };
         let diag: Vec<F> = array(&j["diag"]).iter().map(|x| parse(x.as_str().expect("hex"))).collect();
         let hex = j["table"].as_str().expect("hex").trim_start_matches("0x");
@@ -163,6 +181,15 @@ impl Circuit {
         let output = |p: usize, i: usize, v: F| {
             (0..4).map(move |k| (index(n, sbox_row + SBOXES - 4 + k, p), v * F::from(OUTPUTS[i][k])))
         };
+        let rows = 1 << (n - 7);
+        // The last four S-boxes' rows stand for the permutation's four outputs.
+        let entry = |f: &mut Form, row: usize, p: usize, v: F| {
+            assert!(row < rows && p < BLOCKS, "cell");
+            match row.checked_sub(sbox_row + SBOXES - 4) {
+                Some(i) if i < 4 => f.extend(output(p, i, v)),
+                _ => f.push((index(n, row, p), v)),
+            }
+        };
         let read_form = |r: &mut Reader| -> Form {
             let head = r.uint(1);
             let mut f = Form::new();
@@ -171,22 +198,71 @@ impl Circuit {
             }
             for _ in 0..head & 0x7f {
                 let t = r.uint(3);
-                let (row, p, v) = (t >> 16, t >> 9 & 0x7f, values[t & 0x1ff]);
-                // The last four S-boxes' rows stand for the permutation's four outputs.
-                match row.checked_sub(sbox_row + SBOXES - 4) {
-                    Some(i) if i < 4 => f.extend(output(p, i, v)),
-                    _ => f.push((index(n, row, p), v)),
+                entry(&mut f, t >> 16, t >> 9 & 0x7f, values[t & 0x1ff]);
+            }
+            f
+        };
+        let read_forms = |r: &mut Reader, count: usize| -> Vec<Form> { (0..count).map(|_| read_form(r)).collect() };
+        let read_template = |r: &mut Reader| -> Template {
+            let head = r.uint(1);
+            let mut f = Template::new();
+            if head & 0x80 != 0 {
+                f.push((3, 0, 0, values[r.uint(2)]));
+            }
+            for _ in 0..head & 0x7f {
+                let t = r.uint(4);
+                assert!(t >> 30 < 3, "kind");
+                f.push((t >> 30, t >> 16 & 0x3fff, t >> 9 & 0x7f, values[t & 0x1ff]));
+            }
+            f
+        };
+        let read_templates =
+            |r: &mut Reader, count: usize| -> Vec<Template> { (0..count).map(|_| read_template(r)).collect() };
+        // Slot k's copy of slot 0's row.
+        let copy = |t: &Template, k: usize| -> Form {
+            let mut f = Form::new();
+            for &(kind, s, p, v) in t {
+                match kind {
+                    0 => entry(&mut f, s, p, v),
+                    1 => entry(&mut f, s, SLOTS * p + k, v),
+                    2 => entry(&mut f, SLOTS * s + k, p, v),
+                    _ => f.push((one, v)),
                 }
             }
             f
         };
-        let mut read_forms = |count: usize| -> Vec<Form> { (0..count).map(|_| read_form(&mut r)).collect() };
+        // Runs, and whether they start in row 16 r + k of a slot.
+        let read_runs = |r: &mut Reader| -> Vec<(bool, Run)> {
+            let mut runs = vec![];
+            loop {
+                let (start, kind, weight) = (r.uint(2), r.uint(1), values[r.uint(2)]);
+                let base = if kind & 8 == 0 { 4 } else { 2 };
+                runs.push((kind & 0x10 != 0, Run { start, log: kind as u32 & 7, weight, base }));
+                if kind & 0x80 != 0 {
+                    return runs;
+                }
+            }
+        };
 
         assert!(levels == 0 || levels == 2 * DEPTH, "two Merkle paths or none");
-        let leaves = read_forms(levels / DEPTH);
-        let rest = products - 2 * levels;
-        let sides = [read_forms(rest), read_forms(rest), read_forms(rest)];
-        let mut linear_forms = read_forms(linear - 2 * levels);
+        assert!(slots == 0 || (levels == 0 && wired % SLOTS == 0), "slots");
+        let (slot_rest, slot_ranged) = if slots == 0 { (0, 0) } else { (r.uint(1), r.uint(1)) };
+        let leaves = read_forms(&mut r, levels / DEPTH);
+        let first = if slots == 0 { 2 * levels } else { SLOTS * slots };
+        let rest = products - first;
+        let sides = [read_forms(&mut r, rest), read_forms(&mut r, rest), read_forms(&mut r, rest)];
+        // Without slots, the wires' rows are in the table; with them, the slot block has them.
+        let slot_wires = if slots == 0 { 0 } else { wired };
+        let slot_linear = 4 * slot_wires + SLOTS * (slot_rest + slot_ranged);
+        let mut linear_forms = read_forms(&mut r, linear - 2 * levels - slot_linear);
+        let shared_runs: Vec<Vec<(bool, Run)>> = (0..ranged).map(|_| read_runs(&mut r)).collect();
+        // The slot block: slot 0's product rows, its wires and its linear rows.
+        let slot_sides = [(); 3].map(|_| read_templates(&mut r, slots));
+        let wire_templates = read_templates(&mut r, 4 * slot_wires / SLOTS);
+        let slot_rows = read_templates(&mut r, slot_rest + slot_ranged);
+        let slot_runs: Vec<Vec<(bool, Run)>> = (0..slot_ranged).map(|_| read_runs(&mut r)).collect();
+        assert!(shared_runs.iter().flatten().all(|(relative, _)| !relative), "a shared row's run in a slot's rows");
+        assert!(slot_runs.iter().flatten().all(|(relative, _)| *relative), "a slot's run outside its rows");
 
         // Level p: bit (left + right - 2 node) = left - node, and the bit is 0 or 1. Its node is the first output of
         // the level below, or the leaf.
@@ -203,34 +279,61 @@ impl Circuit {
             let bit = cell(digit_rows, p);
             [vec![bit], vec![bit, (one, -F::ONE)], vec![]]
         }));
+        // Product row 16 t + k is slot k's row t.
+        for t in 0..slots {
+            products.extend((0..SLOTS).map(|k| slot_sides.each_ref().map(|side| copy(&side[t], k))));
+        }
         let [a, b, c] = sides;
         products.extend(a.into_iter().zip(b).zip(c).map(|((a, b), c)| [a, b, c]));
 
         // The values the table leaves out: each level's constant inputs, and the other permutations' input cells.
         let known = 1 + inputs;
-        for (i, f) in linear_forms[known..known + 4 * wired].iter_mut().enumerate() {
-            f.push((index(n, input_row + i % 4, levels + i / 4), -F::ONE));
+        let input = |i: usize, p: usize| (index(n, input_row + i, p), -F::ONE);
+        for (i, f) in linear_forms[known..known + 4 * (wired - slot_wires)].iter_mut().enumerate() {
+            f.push(input(i % 4, levels + i / 4));
         }
+        // Permutation 16 j + k is slot k's permutation j.
+        let (copy, wire_templates) = (&copy, &wire_templates);
+        let wires = (0..slot_wires).flat_map(|p| {
+            let (j, k) = (p / SLOTS, p % SLOTS);
+            (0..4).map(move |i| [copy(&wire_templates[4 * j + i], k), vec![input(i, p)]].concat())
+        });
         let node_constants = if levels == 0 { [F::ZERO; 2] } else { [values[1], values[2]] };
         let constants = [(0, node_constants[0]), (3, node_constants[1])];
         let uniform = constants
             .iter()
             .flat_map(|&(i, v)| (0..levels).map(move |p| vec![cell(input_row + i, p), (one, -v)]));
-        linear_forms.splice(known..known, uniform.collect::<Vec<_>>());
+        linear_forms.splice(known..known, uniform.chain(wires).collect::<Vec<_>>());
         let mut linear: Vec<(Form, Vec<Run>)> = linear_forms.into_iter().map(|f| (f, vec![])).collect();
         let first = linear.len() - ranged;
-        for (_, runs) in &mut linear[first..] {
-            loop {
-                let (start, kind, weight) = (r.uint(2), r.uint(1), values[r.uint(2)]);
-                let base = if kind & 8 == 0 { 4 } else { 2 };
-                runs.push(Run { start, log: kind as u32 & 7, weight, base });
-                if kind & 0x80 != 0 {
-                    break;
-                }
+        for ((_, runs), shared) in linear[first..].iter_mut().zip(shared_runs) {
+            runs.extend(shared.into_iter().map(|(_, run)| run));
+        }
+        // Linear row 16 t + k of the last ones is slot k's row t; its runs start in row 16 r + k, or in a shared row.
+        for (t, row) in slot_rows.iter().enumerate() {
+            for k in 0..SLOTS {
+                let runs = t.checked_sub(slot_rest).map_or(vec![], |g| {
+                    let place = |(relative, run): &(bool, Run)| {
+                        let (r, p) = (run.start / BLOCKS, run.start % BLOCKS);
+                        let start = if *relative { (SLOTS * r + k) * BLOCKS + p } else { run.start };
+                        Run { start, ..run.clone() }
+                    };
+                    slot_runs[g].iter().map(place).collect()
+                });
+                linear.push((copy(row, k), runs));
             }
         }
         assert!(r.0.is_empty(), "table length");
-        assert_eq!(input_row + 4 + 1 + PAD_ROWS, 1 << (n - 7), "rows");
+        assert_eq!(input_row + 4 + 1 + PAD_ROWS, rows, "rows");
+        assert_eq!(linear.len(), linear_rows, "linear rows");
+        // With slots, range checks are spread out, and digits in none of them are free.
+        let free_digits = (slots != 0).then(|| {
+            let mut used = vec![false; digit_rows * BLOCKS];
+            for run in linear.iter().flat_map(|(_, runs)| runs).filter(|run| run.base == 4) {
+                used[run.start..run.start + (1 << run.log)].iter_mut().for_each(|u| *u = true);
+            }
+            (0..digit_rows * BLOCKS).filter(|&j| !used[j]).collect()
+        });
         assert_eq!(linear[0].0, vec![(one, F::ONE)], "the first row fixes the constant cell");
 
         let public: Vec<u32> = array(&j["inputs"]).iter().map(|x| number(x) as u32).collect();
@@ -281,6 +384,7 @@ impl Circuit {
             node_constants,
             permutations: number(&j["permutations"]),
             digits: number(&j["digits"]),
+            free_digits,
         }
     }
 
@@ -295,7 +399,8 @@ impl Circuit {
     /// The first S-box output, the digit and the product cell that no real value depends on.
     pub fn filler(&self) -> [usize; 3] {
         let product = self.products.last().expect("products")[2][0].0;
-        [self.at(self.sbox_row, BLOCKS - 1), self.digit(self.digit_rows * BLOCKS - 1), product]
+        let digit = self.free_digits.as_ref().map_or(self.digit_rows * BLOCKS, |free| free[free.len() - 1] + 1) - 1;
+        [self.at(self.sbox_row, BLOCKS - 1), self.digit(digit), product]
     }
 
     pub fn public_inputs(&self, witness: &HashMap<u32, F>) -> Vec<F> {
@@ -384,8 +489,11 @@ impl Circuit {
                 }
             }
         }
-        for j in self.digits..self.digit_rows * BLOCKS {
-            w[self.digit(j)] = F::from(rng.next_u32() & 3);
+        match &self.free_digits {
+            None => {
+                (self.digits..self.digit_rows * BLOCKS).for_each(|j| w[self.digit(j)] = F::from(rng.next_u32() & 3))
+            }
+            Some(free) => free.iter().for_each(|&j| w[self.digit(j)] = F::from(rng.next_u32() & 3)),
         }
         for p in self.permutations..BLOCKS {
             let input = std::array::from_fn(|_| rng.gen());

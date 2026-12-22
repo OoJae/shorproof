@@ -53,6 +53,20 @@ contract WhirCircuitVerifier is WhirOpening, WhirForms {
         if (levels != 0 && (levels != 64 || _f(2) != 8 || _f(0) < 3)) revert BadParameters();
         if (_f(1) <= 2 * levels || _f(1) > 1 << _f(2) || levels + _f(13) > 128) revert BadParameters();
         if (_f(3) < 1 + _f(11) + 2 * levels + 4 * _f(13) + _f(14)) revert BadParameters();
+        // With 16 slots: no Merkle paths, 16 permutations at a time, and the shared product rows after the slots'
+        // start at a multiple of their number rounded up to a power of two. The table starts with a slot's linear rows.
+        uint256 slots = _f(15);
+        if (slots != 0) {
+            if (levels != 0 || _f(13) % 16 != 0 || 16 * slots > _f(1)) revert BadParameters();
+            uint256 shared = _f(1) - 16 * slots;
+            uint256 bits;
+            while (shared > 1 << bits) ++bits;
+            if ((16 * slots) % (1 << bits) != 0) revert BadParameters();
+            uint256 at = 32 * (88 + _f(0));
+            if (table.length < at + 2) revert BadParameters();
+            uint256 own = 16 * (uint256(uint8(table[at])) + uint8(table[at + 1]));
+            if (_f(3) < 1 + _f(11) + 4 * _f(13) + _f(14) + own) revert BadParameters();
+        }
         // The mask's cells, at most 5 * 24 + 1, are in one row.
         if (_f(9) & 127 != 0) revert BadParameters();
     }

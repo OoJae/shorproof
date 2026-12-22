@@ -20,6 +20,7 @@ DUMMY_PRODUCTS = 4                # random product rows
 DUMMY_DIGITS = 256                # random base-4 digits
 ONE = -1                          # key of the constant term in an affine form: it stands for a cell fixed to 1
 DEPTH = 32                        # levels of a Merkle path
+SLOTS = 16                        # copies of an unrolled loop's body that one description can stand for
 OUTPUTS = [(5, 7, 1, 3), (4, 6, 1, 1), (1, 3, 5, 7), (1, 1, 4, 6)]       # a permutation's outputs, by its last four S-boxes
 
 
@@ -141,17 +142,85 @@ def merkle_paths(lines):
     bits = [l[2] for l in levels.values()]; assert len(set(bits)) == len(bits)
     return levels, replaced
 
+def slot_bodies(lines):
+    """Candidates for a loop the compiler unrolled into SLOTS copies of one body, as batch's loop over its orders.
+    Each is the lines in a new order and where the copies start and end in it, with the inputs that belong to one
+    copy. Only moves that change no constraint are made:
+    - constant definitions, and arrays of inputs, go first;
+    - a range check on an input that only one copy uses goes to the start of that copy;
+    - a line after the last copy that uses one copy's values and nothing else from before goes to its end.
+    Whether the copies are the same is decided on the constraints they give (System.templates)."""
+    num = lambda l: [int(x) for x in re.findall(r"w(\d+)", l)]
+    head = [i for i, l in enumerate(lines) if l.startswith(("public parameters", "private parameters"))]
+    params = {w for i in head for w in num(lines[i])}
+    constants, early, rest, seen = set(), [], [], set(params)
+    for i, l in enumerate(lines):
+        if not l.startswith(("ASSERT", "BLACKBOX", "INIT", "READ", "WRITE")): continue
+        ws = num(l)
+        if re.fullmatch(r"ASSERT w\d+ = \d+", l) and ws[0] not in seen: early.append(i); constants.add(ws[0])
+        elif l.startswith("INIT") and set(ws) <= params | constants: early.append(i)
+        else: rest.append(i)
+        seen |= set(ws)
+    shape = [re.sub(r"w\d+", "w", lines[i]) for i in rest]
+    found = []                                # (period, first line, slack)
+    for T in range(2, len(rest) // SLOTS + 1):
+        run = 0
+        for i in range(len(rest) - T + 1):
+            same = i < len(rest) - T and shape[i] == shape[i + T]
+            if same: run += 1
+            elif run:
+                if (SLOTS - 1) * T <= run < SLOTS * T: found.append((T, i - run, run - (SLOTS - 1) * T))
+                run = 0
+    for T, a, slack in sorted(found, reverse=True):
+        for a in range(a, a + slack + 1):
+            yield slot_order(lines, num, head, early, rest, params, [(a + k * T, a + (k + 1) * T) for k in range(SLOTS)])
+
+def slot_order(lines, num, head, early, rest, params, bodies):
+    defined, use = {}, {}
+    for j, i in enumerate(rest):
+        for w in num(lines[i]): defined.setdefault(w, j)
+    for k, (a, b) in enumerate(bodies):
+        for j in range(a, b):
+            for w in num(lines[rest[j]]): use.setdefault(w, set()).add(k)
+    home = {}                                 # value -> the copy it belongs to
+    for k, (a, b) in enumerate(bodies):
+        for j in range(a, b):
+            for w in num(lines[rest[j]]):
+                if w not in home and ((w in params and len(use[w]) == 1) or defined.get(w, -1) >= a): home[w] = k
+    tail, end = {}, bodies[-1][1]
+    for j in range(end, len(rest)):
+        l = lines[rest[j]]
+        if not l.startswith(("ASSERT", "BLACKBOX::RANGE")): continue
+        old = {home.get(w) for w in num(l) if w in params or defined[w] < j}
+        if len(old) == 1 and None not in old:
+            k = old.pop(); tail[j] = k; home.update({w: k for w in num(l) if w not in params and defined[w] == j})
+    inside = {j for a, b in bodies for j in range(a, b)} | set(tail)
+    outside = {w for j, i in enumerate(rest) if j not in inside and not lines[i].startswith("BLACKBOX::RANGE") for w in num(lines[i])}
+    outside |= {w for i in early for w in num(lines[i])}
+    owned = {w: home[w] for w in params if w in home and w not in outside}
+    moved = [j for j in range(bodies[0][0]) if lines[rest[j]].startswith("BLACKBOX::RANGE") and num(lines[rest[j]])[0] in owned]
+    order = head + early + [rest[j] for j in range(bodies[0][0]) if j not in moved]
+    bounds = []
+    for k, (a, b) in enumerate(bodies):
+        start = len(order)
+        order += [rest[j] for j in moved if owned[num(lines[rest[j]])[0]] == k] + [rest[j] for j in range(a, b)]
+        order += [rest[j] for j in sorted(tail) if tail[j] == k]
+        bounds.append((start, len(order)))
+    order += [rest[j] for j in range(end, len(rest)) if j not in tail]
+    assert sorted(order) == sorted(head + early + rest)
+    return order, bounds, set(owned)
+
 class System:
     LIMIT = 4                                 # entries a form may have before it gets a cell of its own
 
-    def __init__(self, n, pos, witness, levels={}):
+    def __init__(self, n, pos, witness, levels={}, owned=None):
         self.L, self.pos, self.wit = Layout(n), pos, witness
         self.env, self.mem = {}, {}
         self.cells = {}                       # (s, p) -> value
         self.products = []                    # (A, B, C): A*B = C
         # (form, runs, value): form + sum over runs = value. In order: `known` values, the Merkle levels' constant
         # inputs, the other permutations' `wires`, and the rest, with those that have runs last.
-        self.known, self.wires, self.linear = [], [], []
+        self.known, self.wires, self.linear, self.slot_rest = [], [], [], []
         self.steps = []                       # how a prover fills the cells from a circuit witness
         # The Merkle levels' blocks and product rows come first, then as many product rows for the bits.
         self.levels, self.leaves = len(levels), []
@@ -159,6 +228,18 @@ class System:
         self.constants = next(iter(levels.values()))[6:] if levels else None
         self.products = [None] * (2 * self.levels)
         if levels: self.L.glue = [c for c in self.L.glue if c[0] != self.L.bits or c[1] >= self.levels]
+        # The slots of an unrolled loop (`owned` are the inputs that belong to one). Slot k has a row of cells,
+        # 16 r + k for one r above the digits, its digits in rows 16 r + k, its permutations in blocks 16 j + k, its
+        # product rows 16 t + k and its linear rows L + 16 t + k. Their own rows are the same for every slot.
+        self.owned, self.slot = owned, None
+        if owned is not None:
+            assert not levels and n >= 15, "slots need a larger vector and no Merkle levels"
+            self.G0 = -(-self.L.digit_rows // SLOTS) * SLOTS; assert self.G0 + SLOTS <= self.L.box
+            self.L.glue = [c for c in self.L.glue if not self.G0 <= c[0] < self.G0 + SLOTS]
+            self.slot_cells, self.slot_digits, self.slot_perms = [0] * SLOTS, [0] * SLOTS, [0] * SLOTS
+            self.slot_products, self.slot_linear = [[] for _ in range(SLOTS)], [[] for _ in range(SLOTS)]
+            self.wire_rows, self.top = {}, self.L.digit_rows * BLOCKS     # shared range checks fill digits from the top
+        self.digit_cells = set()
         self.perms, self.next_glue, self.next_digit = self.levels, 0, 0
         self.ranged, self.bools, self.kinds, self.names = set(), set(), Counter(), {}
         self.one = self.L.glue[0]             # the cell every constant multiplies; its row pins it to 1
@@ -168,7 +249,10 @@ class System:
     def value(self, a): return sum(v * (1 if c == ONE else self.cells[c]) for c, v in a.items()) % P
 
     def cell(self, v, *step):
-        c = self.L.glue[self.next_glue]; self.next_glue += 1
+        if self.slot is None: c = self.L.glue[self.next_glue]; self.next_glue += 1
+        else:
+            k = self.slot; c = (self.G0 + k, self.slot_cells[k]); self.slot_cells[k] += 1
+            assert c[1] < BLOCKS, "a slot needs more than a row of cells"
         self.cells[c] = v % P; self.steps.append((step[0], c, *step[1:]))
         return {c: 1}
 
@@ -183,12 +267,12 @@ class System:
     def product(self, a, b, c):
         if self.index_runs(c)[1]:             # only linear rows have runs
             d = self.cell(self.value(c), "linear", c); self.zero(add(c, d, -1)); c = d
-        self.products.append((a, b, c))
+        self.rows()[0].append((a, b, c))
 
     def zero(self, a, runs=()):
         """a = the sum over runs, where a run is (first cell, length, weight, base): weight * sum_j base^j cell_j."""
         a, more = self.index_runs(a); runs = [*runs, *more]
-        if a or runs: self.linear.append((a, runs, 0))
+        if a or runs: self.rows()[1].append((a, runs, 0))
 
     def index_runs(self, a):
         """Splits off the bits of a path when they add up to its index."""
@@ -228,6 +312,9 @@ class System:
         if key not in self.bools and not is_const(a):
             self.bools.add(key); self.product(a, add(a, const(-1)), {})
 
+    def rows(self):
+        """Where the current constraint rows go."""
+        return (self.products, self.linear) if self.slot is None else (self.slot_products[self.slot], self.slot_linear[self.slot])
     # opcodes
     def expression(self, text):
         quad, lin = [], []
@@ -276,20 +363,32 @@ class System:
         v, left, weight, runs = self.value(a), bits // 2, 1, []
         while left:                           # aligned power-of-two runs: their weights 4^j are a product
             size = min(128, 1 << (left.bit_length() - 1))
-            start = -(-self.next_digit // size) * size
+            if self.owned is None:
+                start = -(-self.next_digit // size) * size; self.next_digit = start + size
+            elif self.slot is None:
+                start = self.top = (self.top - size) // size * size
+            else:
+                k = self.slot; at = -(-self.slot_digits[k] // size) * size; self.slot_digits[k] = at + size
+                start = (SLOTS * (at // BLOCKS) + k) * BLOCKS + at % BLOCKS
             runs.append((start, size, weight, 4))
             for j in range(size):
-                self.cells[((start + j) // BLOCKS, (start + j) % BLOCKS)] = v & 3; v >>= 2
-            self.next_digit, weight, left = start + size, weight * 4 ** size % P, left - size
+                c = ((start + j) // BLOCKS, (start + j) % BLOCKS); self.cells[c] = v & 3; v >>= 2; self.digit_cells.add(c)
+            weight, left = weight * 4 ** size % P, left - size
         assert v == 0, "value out of range"
         self.steps.append(("digits", a, [r[:2] for r in runs]))
         self.zero(a, runs)
 
     def permutation(self, ins, outs):
-        p, L = self.perms, self.L; self.perms += 1
+        L = self.L
+        if self.owned is None: p = self.perms; self.perms += 1
+        else:
+            assert self.slot is not None, "with slots, every permutation has to be in one"
+            k = self.slot; p = SLOTS * self.slot_perms[k] + k; self.slot_perms[k] += 1
         vals = [self.value(a) for a in ins]
         for i, a in enumerate(ins):
-            self.cells[(L.inp + i, p)] = vals[i]; self.wires.append((add(a, {(L.inp + i, p): 1}, -1), [], 0))
+            self.cells[(L.inp + i, p)] = vals[i]; row = (add(a, {(L.inp + i, p): 1}, -1), [], 0)
+            if self.owned is None: self.wires.append(row)
+            else: self.wire_rows.setdefault(p, []).append(row)
         self.block(p, vals); self.steps.append(("permutation", p, ins, outs))
         self.outputs(p, outs)
 
@@ -337,7 +436,14 @@ class System:
         l = l.split("//")[0].strip()
         if l.startswith("public parameters"):
             self.public = num(l)
-            for w in self.public: self.known.append((self.get(w), [], self.wit[w]))
+            if self.owned is None:
+                for w in self.public: self.known.append((self.get(w), [], self.wit[w]))
+            else:                             # the inputs a slot owns get their cells in it; the rows are written last
+                for w in self.public:
+                    if w not in self.owned: self.get(w)
+        elif l.startswith("private parameters"):
+            for w in num(l) if self.owned is not None else ():
+                if w not in self.owned: self.get(w)
         elif l.startswith("ASSERT"):
             self.kinds["assert"] += 1; self.assertion(*[x.strip() for x in l[6:].split("=", 1)])
         elif l.startswith("BLACKBOX::RANGE"):
@@ -362,25 +468,72 @@ class System:
             s = self.select(arr, self.affine(i))
             self.mem[b] = [add(m, self.times(x, add(v, m, -1))) for x, m in zip(s, arr)]
         elif l.startswith("BLACKBOX"): raise SystemExit("unsupported: " + l)
-        elif l.startswith(("BRILLIG", "func", "private", "return", "Compiled")) or not l: pass
+        elif l.startswith(("BRILLIG", "func", "return", "Compiled")) or not l: pass
         else: raise SystemExit("unsupported: " + l)
+
+    def slot_class(self, c, k):
+        """A cell as slot k's rows name it: ("R", r, p) for row 16 r + k, ("B", s, q) for row s of block 16 q + k, or
+        ("A", s, p) for a shared cell. X marks another slot's cell."""
+        if c == ONE: return ONE
+        s, p, L = *c, self.L
+        if s < SLOTS * self.digit_groups or self.G0 <= s < self.G0 + SLOTS: return ("R", s // SLOTS, p) if s % SLOTS == k else ("X",)
+        if (s >= L.box and s < L.inp + 4) and p < SLOTS * self.slot_perms[0]: return ("B", s, p // SLOTS) if p % SLOTS == k else ("X",)
+        return ("A", s, p)
+
+    def slot_template(self, k):
+        """Slot k's rows with its cells named as slot_class does."""
+        L, J = self.L, self.slot_perms[k]
+        form = lambda f: tuple(sorted(((self.slot_class(c, k), v) for c, v in f.items()), key=repr))
+        run = lambda r: (self.slot_class((r[0] // BLOCKS, r[0] % BLOCKS), k), *r[1:])
+        return ([tuple(form(f) for f in row) for row in self.slot_products[k]],
+                [(form(a), tuple(run(r) for r in runs), v) for a, runs, v in self.slot_linear[k]],
+                [form(a) for j in range(J) for a, _, _ in self.wire_rows[SLOTS * j + k]])
+
+    def slots_same(self):
+        """Whether every slot has the same rows, cells named as slot_class does."""
+        self.slot = None
+        self.digit_groups = max(-(-d // BLOCKS) for d in self.slot_digits)
+        if SLOTS * self.digit_groups * BLOCKS > self.top or len(set(self.slot_perms)) != 1: return False
+        for rows in self.slot_linear: rows.sort(key=lambda row: bool(row[1]))
+        first = self.slot_template(0)
+        return all(self.slot_template(k) == first for k in range(1, SLOTS))
+
+    def slots_finish(self):
+        """Puts the slots' rows in their places."""
+        assert self.slots_same(), "the slots differ"
+        self.known += [(self.get(w), [], self.wit[w]) for w in self.public]
+        self.perms = SLOTS * self.slot_perms[0]
+        self.wires = [row for p in range(self.perms) for row in self.wire_rows[p]]
+        n = len(self.slot_linear[0]); self.slot_ranged = sum(bool(r[1]) for r in self.slot_linear[0])
+        self.slot_rest = [rows[t] for t in range(n) for rows in self.slot_linear]
+        self.used["digits"] = len(self.digit_cells)
 
     def finish(self, rng):
         """Everything unused becomes randomness the zero-knowledge argument needs, or zero."""
         L = self.L
         self.used = dict(glue=self.next_glue, digits=self.next_digit, products=len(self.products))
+        if self.owned is not None: self.slots_finish()
         constants = [({(L.inp + i, p): 1, ONE: -v % P}, [], 0) for i, v in zip((0, 3), self.constants or ()) for p in range(self.levels)]
         self.linear.sort(key=lambda row: bool(row[1]))
         self.ranged = sum(bool(row[1]) for row in self.linear)
-        self.linear = self.known + constants + self.wires + self.linear
+        self.linear = self.known + constants + self.wires + self.linear + self.slot_rest
         for _ in range(DUMMY_PRODUCTS):
             a, b = self.cell(rng.randrange(P), "random"), self.cell(rng.randrange(P), "random"); self.product(a, b, self.cell(self.value(a) * self.value(b), "product", a, b))
         bits = lambda m: max(1, (m - 1).bit_length())
+        self.first = 2 * self.levels          # the first product row the table lists
+        if self.owned is not None:            # the slots' product rows, then the shared ones from a power of two
+            shared, align = self.products, 1 << (len(self.products) - 1).bit_length()
+            T = self.slot_rows = -(-SLOTS * len(self.slot_products[0]) // align) * align // SLOTS
+            pad = [({}, {}, {})] * (T - len(self.slot_products[0]))
+            self.products = [rows[t] for t in range(T) for rows in [r + pad for r in self.slot_products]] + shared
+            self.first = SLOTS * T
         self.rounds = max(14, 7 + bits(L.digit_rows), bits(len(self.products)))
         while L.glue[self.next_glue][1]: self.next_glue += 1               # the mask is one row's first cells
         self.mask = [self.cell(rng.randrange(P), "random") for _ in range(1 + 5 * self.rounds)]
-        for j in range(self.next_digit, L.digit_rows * BLOCKS): self.cells[(j // BLOCKS, j % BLOCKS)] = rng.randrange(4)
-        assert L.digit_rows * BLOCKS - self.next_digit >= DUMMY_DIGITS, "no room for dummy digits"
+        if self.owned is None: free = range(self.next_digit, L.digit_rows * BLOCKS)
+        else: free = [j for j in range(L.digit_rows * BLOCKS) if (j // BLOCKS, j % BLOCKS) not in self.digit_cells]
+        for j in free: self.cells[(j // BLOCKS, j % BLOCKS)] = rng.randrange(4)
+        assert len(free) >= DUMMY_DIGITS, "no room for dummy digits"
         for p in range(self.perms, BLOCKS):
             vals = [rng.randrange(P) for _ in range(4)]
             for i, v in enumerate(vals): self.cells[(L.inp + i, p)] = v
@@ -499,7 +652,7 @@ class Forms:
         self.rd, self.rm = point[n - (nd.bit_length() - 1):], point[n - (nm.bit_length() - 1):]
         self.beta = beta
         pos = S.pos
-        self.sparse, self.uniform = Counter(), Counter(); self.runs = []
+        self.sparse, self.uniform = Counter(), Counter(); self.runs, self.slot_runs = [], []
         # the round constants; like the constant terms of the sparse forms, they multiply the fixed cell
         ek = eq_table(self.rk); kappa = [0]
         pos.walk([0] * 4, lambda k, x: (kappa.__setitem__(0, (kappa[0] + ek[k] * x) % P), 0)[1])
@@ -507,11 +660,13 @@ class Forms:
         em = self.em = eq_table(self.rm)
         for i, row in enumerate(S.products):
             for j, form in enumerate(row):
-                for c, v in form.items(): self._term(c, v * em[i] * pow(gam, 3 + j, P), i < 2 * S.levels)
+                for c, v in form.items(): self._term(c, v * em[i] * pow(gam, 3 + j, P), i < S.first)
         bp = pow(gam, 7, P); first = 1 + len(S.public)
+        # The slots' rows have a closed form too: their wires and their own linear rows.
+        slotted = lambda i: S.owned is not None and (first <= i < first + 4 * S.perms or i >= len(S.linear) - len(S.slot_rest))
         for i, (form, runs, _) in enumerate(S.linear):
-            for c, v in form.items(): self._term(c, v * bp, first <= i < first + 2 * S.levels)
-            self.runs += [(start, size, -w * bp % P, base) for start, size, w, base in runs]
+            for c, v in form.items(): self._term(c, v * bp, first <= i < first + 2 * S.levels or slotted(i))
+            (self.slot_runs if slotted(i) else self.runs).extend((start, size, -w * bp % P, base) for start, size, w, base in runs)
             bp = bp * beta % P
         g6 = pow(gam, 6, P) * eta % P
         for i, c in enumerate(S.mask):
@@ -526,7 +681,7 @@ class Forms:
     def dense(self):
         S, L = self.S, self.S.L; phi = [0] * (1 << L.n)
         for c, v in [*self.sparse.items(), *self.uniform.items()]: phi[L.index(*c)] += v
-        for start, size, w, base in self.runs:
+        for start, size, w, base in self.runs + self.slot_runs:
             for j in range(size): phi[L.index((start + j) // BLOCKS, (start + j) % BLOCKS)] += w * pow(base, j, P)
         ep, ek = eq_table(self.rp), eq_table(self.rk)
         # L transposed, one input cell at a time
@@ -559,14 +714,68 @@ class Forms:
         t += self.gam ** 2 * pd * sum(rdj[j] * es[j] for j in range(L.digit_rows))
         for (s, p), v in self.sparse.items(): t += v * es[s] * ep[p]
         for start, size, w, base in self.runs:
-            s, p, k = start // BLOCKS, start % BLOCKS, size.bit_length() - 1
-            v = w * es[s]
-            for b in range(7):
-                x, bit = rp[6 - b], p >> b & 1
-                v = v * ((1 - x + x * pow(base, 1 << b, P)) if b < k else (x if bit else 1 - x)) % P
-            t += v
+            t += w * es[start // BLOCKS] * self.blocks(rp, start % BLOCKS, size, base)
+        if S.owned is not None: t += self.slots(rho, rp, es, ep)
         if S.levels: t += self.merkle(rp, es, lambda f: sum(v * es[s] * ep[p] for (s, p), v in f.items()), es[S.one[0]] * ep[S.one[1]])
         return t % P
+
+    @staticmethod
+    def blocks(rp, p, size, base):
+        """A run's part over the blocks: 2^k cells from block p on, the j-th weighted base^j."""
+        v, k = 1, size.bit_length() - 1
+        for b in range(7):
+            x, bit = rp[6 - b], p >> b & 1
+            v = v * ((1 - x + x * pow(base, 1 << b, P)) if b < k else (x if bit else 1 - x)) % P
+        return v
+
+    def slots(self, rho, rp, es, ep):
+        """Every slot at once, from slot 0's rows. A sum over the slots of slot k's weight times one of its cells is a
+        product over the 4 bits of k: of the row index's, with the block's or the row's for a cell of the slot's own,
+        or alone for a shared cell. A product row's weight is eq(x, 16 t + k); a linear row's is beta^(L + 16 t + k),
+        or beta^(L + 4 (16 j + k) + i) for a permutation's input."""
+        S, L, gam, beta = self.S, self.S.L, self.gam, self.beta
+        rs = L.split(rho)[1]; bk, rk = rp[3:], rs[-4:]                     # the low 4 bits of the block and the row
+        epn, esn = eq_table(rp[:3]), eq_table(rs[:-4])
+        def pair(x, y):
+            v = 1
+            for a, b in zip(x, y): v = v * (1 - a - b + 2 * a * b) % P
+            return v
+        def powers(y, f):                                                  # sum over k of f^k eq(y, k)
+            v = 1
+            for j, a in enumerate(y): v = v * (1 - a + a * pow(f, 1 << (3 - j), P)) % P
+            return v
+        one = es[S.one[0]] * ep[S.one[1]] % P
+        def form(f, F):
+            t = 0
+            for c, v in f:
+                if c == ONE: t += v * F[0] * one
+                elif c[0] == "A": t += v * F[0] * es[c[1]] * ep[c[2]]
+                elif c[0] == "B": t += v * F[1] * es[c[1]] * epn[c[2]]
+                else: t += v * F[2] * esn[c[1]] * ep[c[2]]
+            return t % P
+        prods, lin, wires = S.slot_template(0)
+        hi, lo = eq_table(self.rm[:-4]), self.rm[-4:]
+        F = (1, pair(lo, bk), pair(lo, rk))
+        t = sum(pow(gam, 3 + j, P) * hi[i] * form(f, F) for i, row in enumerate(prods) for j, f in enumerate(row))
+        linear = lambda f: (self.every(f), powers(bk, f), powers(rk, f))
+        g7, first = pow(gam, 7, P), len(S.known) + 2 * S.levels
+        F = linear(pow(beta, 4, P))
+        t += sum(g7 * pow(beta, first + 64 * (i // 4) + i % 4, P) * form(f, F) for i, f in enumerate(wires))
+        F, base = linear(beta), len(S.linear) - len(S.slot_rest)
+        for i, (f, runs, _) in enumerate(lin):
+            w = g7 * pow(beta, base + SLOTS * i, P) % P
+            t += w * form(f, F)
+            for c, size, weight, b in runs:
+                x = F[0] * es[c[1]] if c[0] == "A" else F[2] * esn[c[1]]
+                t -= w * weight * x * self.blocks(rp, c[2], size, b)
+        return t % P
+
+    @staticmethod
+    def every(f):
+        """The sum of f^k over the 16 slots."""
+        v = 1
+        for b in range(4): v = v * (1 + pow(f, 1 << b, P)) % P
+        return v
 
     def merkle(self, rp, es, sparse, one):
         """All 64 Merkle levels at once: level p's cells sit in block p and its rows are numbered p as well, so
@@ -638,6 +847,17 @@ def circuit_accepts(lines, w, pos):
 def load(poseidon, acir, witness, n):
     lines = [l.split("//")[0].strip() for l in open(acir).read().split("unconstrained func")[0].split("\n")]
     levels, replaced = merkle_paths(lines)
+    if not levels and n >= 15:
+        for order, bounds, owned in slot_bodies(lines):
+            S = System(n, Poseidon2(poseidon), read_witness(witness), owned=owned)
+            starts, ends = {a: k for k, (a, b) in enumerate(bounds)}, {b for a, b in bounds}
+            try:
+                for j, i in enumerate(order):
+                    if j in ends: S.slot = None
+                    if j in starts: S.slot = starts[j]
+                    S.line(lines[i])
+                if S.slots_same(): return S
+            except AssertionError: pass
     S = System(n, Poseidon2(poseidon), read_witness(witness), levels)
     for i, l in enumerate(lines):
         if i in levels: S.level(*levels[i])
@@ -656,31 +876,55 @@ def export(S, rng, out, circuit=None):
         if v not in coefs: coefs.append(v)
         assert len(coefs) <= 512; return coefs.index(v)
     count = Counter()
-    def form(f):
+    def form(f, slot=False):
+        """Entries are (row, block, coefficient) in 3 bytes; a slot's are (kind, row, block, coefficient) in 4, the
+        kinds as slot_class names them: 0 for a shared cell, 1 for row s of block 16 q + k, 2 for row 16 r + k."""
         f = S.entries(f); cells = [(c, v) for c, v in f.items() if c != ONE]; assert len(cells) < 128
         b.append(len(cells) | (0x80 if ONE in f else 0))
         if ONE in f: b.extend(coef(f[ONE]).to_bytes(2, "big"))
-        for (s, p), v in cells: b.extend((s << 16 | p << 9 | coef(v)).to_bytes(3, "big"))
+        for (s, p), v in cells:
+            if slot: kind, s, p = S.slot_class((s, p), 0); b.extend(("ABR".index(kind) << 30 | s << 16 | p << 9 | coef(v)).to_bytes(4, "big"))
+            else: b.extend((s << 16 | p << 9 | coef(v)).to_bytes(3, "big"))
         count.update(rows=1, entries=len(cells))
+    def runs(rows, slot=False):
+        for _, runs, _ in rows:
+            for i, (start, size, w, base) in enumerate(runs):
+                kind = size.bit_length() - 1 | (8 if base == 2 else 0) | (0x80 if i == len(runs) - 1 else 0)
+                if slot:                      # a slot's range checks are in its own digit rows
+                    c = S.slot_class((start // BLOCKS, start % BLOCKS), 0); assert c[0] == "R"
+                    kind, start = kind | 0x10, c[1] * BLOCKS + c[2]
+                b.extend(start.to_bytes(2, "big") + bytes([kind]) + coef(-w).to_bytes(2, "big")); count["runs"] += 1
     # What has a closed form is left out: the Merkle levels' rows apart from the two leaves, and the wires' own cells.
+    slots, wired, first = S.owned is not None, S.perms - S.levels, len(S.known) + 2 * S.levels
+    end = len(S.linear) - len(S.slot_rest)
+    if slots:
+        # The slots have their own rows from the slot block, slot 0's standing for all 16.
+        prods, lin = S.slot_products[0] + [({}, {}, {})] * (S.slot_rows - len(S.slot_products[0])), S.slot_linear[0]
+        ranged = S.slot_ranged; assert first + 4 * S.perms <= end and len(lin) < 256 and all(v == 0 for _, _, v in lin)
+        b.extend(bytes([len(lin) - ranged, ranged]))
     for f in S.leaves: form(f)
     for side in range(3):
-        for row in S.products[2 * S.levels:]: form(row[side])
-    wired, first = S.perms - S.levels, len(S.known) + 2 * S.levels
+        for row in S.products[S.first:]: form(row[side])
     for f, _, _ in S.known: form(f)
-    for i, (f, _, _) in enumerate(S.linear[first:]):
-        if i < 4 * wired: f = add(f, {(L.inp + i % 4, S.levels + i // 4): 1})
+    for i, (f, _, _) in enumerate(S.linear[first + (4 * S.perms if slots else 0):end]):
+        if i < 4 * wired and not slots: f = add(f, {(L.inp + i % 4, S.levels + i // 4): 1})
         form(f)
-    for _, runs, _ in S.linear[len(S.linear) - S.ranged:]:
-        for i, (start, size, w, base) in enumerate(runs):
-            kind = size.bit_length() - 1 | (8 if base == 2 else 0) | (0x80 if i == len(runs) - 1 else 0)
-            b.extend(start.to_bytes(2, "big") + bytes([kind]) + coef(-w).to_bytes(2, "big")); count["runs"] += 1
+    runs(S.linear[end - S.ranged:end])
+    if slots:
+        for side in range(3):
+            for row in prods: form(row[side], True)
+        for j in range(S.slot_perms[0]):
+            for i, (f, _, v) in enumerate(S.wire_rows[SLOTS * j]):
+                f = add(f, {(L.inp + i, SLOTS * j): 1}); assert (L.inp + i, SLOTS * j) not in f and v == 0
+                form(f, True)
+        for f, _, _ in lin: form(f, True)
+        runs(lin[len(lin) - ranged:], True)
     masks = [c[0] * BLOCKS + c[1] for c in (next(iter(x)) for x in S.mask)]
     assert masks == list(range(masks[0], masks[0] + len(masks))) and masks[0] % BLOCKS == 0 and len(masks) <= BLOCKS
     blob = b"".join(x.to_bytes(32, "big") for x in [S.pos.rc[r][i] for r, i in S.pos.boxes] + coefs) + bytes(b)
     h = lambda x: "0x%064x" % x
     table = dict(shape=[len(coefs), len(S.products), logm, len(S.linear), L.digit_rows, logj, L.box, L.inp, len(masks), masks[0],
-                        S.one[0] * BLOCKS + S.one[1], len(S.public), S.levels, wired, S.ranged],
+                        S.one[0] * BLOCKS + S.one[1], len(S.public), S.levels, wired, S.ranged] + ([S.slot_rows] if slots else []),
                  diag=[h(x) for x in S.pos.diag], table="0x" + blob.hex())
     json.dump(dict(**table, point=[h(x) for x in point], gamma=h(gam), beta=h(beta), eta=h(eta), rho=[h(x) for x in rho], phi=h(phi)),
               open(out, "w"), indent=0)
@@ -713,8 +957,9 @@ if __name__ == "__main__":
     print(f"  argument accepted: {ok}; {sent} field elements = {32 * sent} bytes")
     # tampering: change one cell at a time. Filler digits are free, and so is the inverse hint of a zero value.
     masks = {next(iter(m)) for m in S.mask}
-    free = lambda c: c in masks or c[0] in S.L.pads or (c[0] < S.L.digit_rows and c[0] * BLOCKS + c[1] >= S.used["digits"])
+    free = lambda c: c in masks or c[0] in S.L.pads or (c[0] < S.L.digit_rows and c not in S.digit_cells)
     glue = [c for c in S.L.glue[:S.next_glue] if c in S.cells and not free(c)]
+    if S.owned is not None: glue += [(S.G0 + k, j) for k in range(SLOTS) for j in range(S.slot_cells[k])]
     glue += [(s, p) for p in range(S.levels) for s in (S.L.bits, *range(S.L.inp, S.L.inp + 4))]
     others = rng.sample([c for c in S.cells if c not in set(glue) and not free(c)], 300)
     missed = []

@@ -22,6 +22,13 @@ import {WhirField} from "./WhirField.sol";
 /// - two Merkle paths of 32 levels, if the circuit has them. Level p hashes in block p, and its constraints are
 ///   product row p, product row 64 + p for its bit, and one linear row for each constant input;
 /// - the input cells of the permutations after those. Their four linear rows each say what the inputs are equal to.
+///
+/// A circuit can also have 16 slots with the same constraints, like batch's 16 orders. Slot k has the blocks 16 q + k,
+/// the rows 16 r + k up to the digits' last group and one row of glue cells, product rows 16 t + k and linear rows
+/// 16 t + k at the end; the input rows of its permutations are 4 (16 j + k) + i after the public inputs. The table
+/// starts with T_r and T_g, the slots' linear rows without runs and with them, and ends with the slot block: slot 0's
+/// rows, its cells named by kind so that they stand for every slot's. Summed over the slots, a weight that is eq over
+/// k or a power beta^k times a cell of the slot's own is a product over k's four bits.
 abstract contract WhirForms is WhirField {
     address internal immutable TABLE;
     // Poseidon2's internal matrix: all ones plus this diagonal.
@@ -31,7 +38,7 @@ abstract contract WhirForms is WhirField {
     uint256 internal immutable D3;
     /// 16 bits each: coefficients, product rows, log2 of them, linear rows, digit rows, log2 of them, first
     /// S-box row, first input row, mask cells, first mask cell, the cell fixed to 1, public inputs, Merkle levels,
-    /// permutations after those, linear rows with runs.
+    /// permutations after those, shared linear rows with runs, and a slot's product rows if there are slots.
     uint256 internal immutable SHAPE;
 
     constructor(bytes memory blob, uint256[4] memory diag, uint256 shape) {
@@ -80,6 +87,9 @@ abstract contract WhirForms is WhirField {
         uint256 g; // power of gamma
         uint256 end; // just past the sumcheck point
         uint256 rp; // the block's part of rho
+        uint256 esn; // with slots: eq over the row's bits but the last four, at rho
+        uint256 rk; // the row's last four bits
+        uint256 rows; // a slot's linear rows: T_r << 8 | T_g
     }
 
     /// phi's multilinear extension at rho.
@@ -102,8 +112,9 @@ abstract contract WhirForms is WhirField {
         m.g = mulmod(g, gam, P);
         uint256 levels = _f(12);
         if (levels != 0) _merkle(m, gam);
-        _products(m, gam, 2 * levels);
-        _linear(m, beta, levels);
+        _products(m, gam, levels != 0 ? 2 * levels : 16 * _f(15));
+        (uint256 wires, uint256 spread) = _linear(m, beta, levels);
+        if (_f(15) != 0) _slots(m, gam, beta, wires, spread);
         _masks(m, point, mulmod(m.g, eta, P));
         uint256 one = _f(10);
         uint256 cell = mulmod(_at(m.es + 32 * (one >> 7)), _at(m.ep + 32 * (one & 127)), P);
@@ -111,7 +122,7 @@ abstract contract WhirForms is WhirField {
     }
 
     /// rho's bits: 3 of the block, the row, 4 of the block (the Merkle columns split on the first 3).
-    function _split(M memory m, uint256 rho, uint256 vars) internal pure {
+    function _split(M memory m, uint256 rho, uint256 vars) internal view {
         uint256 rp;
         assembly {
             rp := mload(0x40)
@@ -122,6 +133,14 @@ abstract contract WhirForms is WhirField {
         m.rp = rp;
         m.ep = _weights(rp, 7);
         m.es = _weights(rho + 96, vars - 7);
+        if (_f(15) != 0) {
+            // The tree that ends in es has the shorter table further up.
+            uint256 es = m.es;
+            assembly {
+                mstore(add(m, 384), sub(es, shl(5, sub(shl(sub(vars, 7), 1), shl(sub(vars, 11), 1)))))
+                mstore(add(m, 416), add(rho, shl(5, sub(vars, 8))))
+            }
+        }
     }
 
     function _table(M memory m) internal view {
@@ -136,6 +155,13 @@ abstract contract WhirForms is WhirField {
         m.rc = p;
         m.coefs = p + 88 * 32;
         m.stream = m.coefs + 32 * _f(0);
+        if (_f(15) != 0) {
+            assembly {
+                let s := mload(add(m, 96))
+                mstore(add(m, 448), shr(240, mload(s)))
+                mstore(add(m, 96), add(s, 2))
+            }
+        }
     }
 
     function _inner(uint256 x, uint256 y, uint256 n) internal pure returns (uint256 acc) {
@@ -395,16 +421,19 @@ abstract contract WhirForms is WhirField {
         m.w = mulmod(w, mulmod(beta, beta, P), P);
     }
 
-    /// The product rows in the table, `first` and up. first is 0, or 128 of 256.
+    /// The product rows in the table, `first` and up: 0, 128 of 256, or the first after the slots'. Their number
+    /// rounded up to a power of two divides first.
     function _products(M memory m, uint256 gam, uint256 first) internal view {
         uint256 rows = _f(1) - first;
         uint256 bits;
         while (rows > 1 << bits) ++bits;
-        // eq over the rows that exist: the coordinates above `bits` are 0, or 1 for the one that selects 128 and up.
+        // eq over the rows that exist: the coordinates above `bits` are first's bits there.
         uint256 from = m.end - 32 * bits;
         uint256 g = m.g;
+        uint256 bit = 1 << _f(2);
         for (uint256 r = m.end - 32 * _f(2); r != from; r += 32) {
-            g = mulmod(g, first != 0 && r == m.end - 8 * 32 ? _at(r) : _not(_at(r)), P);
+            bit >>= 1;
+            g = mulmod(g, first & bit != 0 ? _at(r) : _not(_at(r)), P);
         }
         uint256 em = _weights(from, bits);
         _forms(m, rows, em, 0, g);
@@ -416,19 +445,188 @@ abstract contract WhirForms is WhirField {
         m.w = mulmod(g, gam, P);
     }
 
-    function _linear(M memory m, uint256 beta, uint256 levels) internal view {
+    /// Returns the first wire row's weight and the runs' tables.
+    function _linear(M memory m, uint256 beta, uint256 levels)
+        internal
+        view
+        returns (uint256 wires, uint256 spread)
+    {
         uint256 known = 1 + _f(11);
         uint256 ranged = _f(14);
+        uint256 rest = _f(3) - 2 * levels - known - ranged;
         _forms(m, known, 0, m.w, beta);
-        if (levels != 0) _constants(m, m.w, beta);
+        wires = m.w;
+        if (levels != 0) _constants(m, wires, beta);
         _wires(m, beta, levels, _f(13));
-        _forms(m, _f(3) - 2 * levels - known - ranged, 0, m.w, beta);
+        if (_f(15) != 0) {
+            // The slot block has the rest of the wires' rows and the slots' own linear rows.
+            uint256 own = 4 * _f(13);
+            rest -= own + 16 * ((m.rows >> 8) + (m.rows & 0xff));
+            m.w = mulmod(wires, _pow(beta, own), P);
+        }
+        _forms(m, rest, 0, m.w, beta);
         uint256 w = m.w;
         _forms(m, ranged, 0, w, beta);
         // Digits in base 4, then a Merkle index's bits.
-        uint256 spread = _spread(m.rp, 4);
+        spread = _spread(m.rp, 4);
         _spread(m.rp, 2);
-        _runs(m, ranged, w, beta, spread);
+        _runs(m, ranged, w, beta, spread, m.es);
+    }
+
+    /// The slot block, after the shared rows: slot 0's product rows, its permutations' input rows and its linear
+    /// rows, each standing for the same row of all 16 slots. Product row 16 t + k is slot k's row t, with weight eq
+    /// over the high coordinates at t times eq over the last four at k. Input i of permutation 16 j + k has slot 0's
+    /// weight times beta^(4k), and slot k's linear row t, row 16 t + k of the last ones, slot 0's times beta^k.
+    function _slots(M memory m, uint256 gam, uint256 beta, uint256 wires, uint256 spread) internal view {
+        uint256 w = m.w;
+        _slotProducts(m, gam);
+        uint256 b4 = _pow(beta, 4);
+        uint256 f = _powers(m, b4);
+        uint256 g = _pow(b4, 16);
+        for (uint256 j = _f(13) / 16; j != 0; --j) {
+            _slotForms(m, 4, 0, wires, beta, f);
+            wires = mulmod(wires, g, P);
+        }
+        f = _powers(m, beta);
+        uint256 rows = m.rows;
+        g = _pow(b4, 4);
+        _slotForms(m, (rows >> 8) + (rows & 0xff), 0, w, g, f);
+        // Every run in them is in the slot's own digit rows 16 r + k.
+        w = mulmod(mulmod(w, _pow(g, rows >> 8), P), _at(f + 192), P);
+        _runs(m, rows & 0xff, w, g, spread, m.esn);
+    }
+
+    function _slotProducts(M memory m, uint256 gam) internal view {
+        uint256 lo = m.end - 128;
+        uint256 f = _kinds(m, 1, _pair4(lo, m.rp + 96), _pair4(lo, m.rk));
+        uint256 em = _weights(m.end - 32 * _f(2), _f(2) - 4);
+        uint256 g = _pow(gam, 3);
+        for (uint256 side; side != 3; ++side) {
+            _slotForms(m, _f(15), em, 0, g, f);
+            g = mulmod(g, gam, P);
+        }
+    }
+
+    /// The sums over k of f^k for the three kinds of cell, as _kinds wants them: eq(y, k) f^k with y the last four
+    /// bits of the block or of the row, and f^k alone.
+    function _powers(M memory m, uint256 f) internal pure returns (uint256) {
+        uint256 bk = m.rp + 96;
+        uint256 rk = m.rk;
+        uint256 all;
+        uint256 b;
+        uint256 r;
+        assembly {
+            let q := P
+            all := 1
+            b := 1
+            r := 1
+            // From k's lowest bit, which is the last coordinate.
+            for { let i := 128 } i {} {
+                i := sub(i, 32)
+                let x := addmod(f, sub(q, 1), q)
+                all := mulmod(all, addmod(f, 1, q), q)
+                b := mulmod(b, addmod(1, mulmod(mload(add(bk, i)), x, q), q), q)
+                r := mulmod(r, addmod(1, mulmod(mload(add(rk, i)), x, q), q), q)
+                f := mulmod(f, f, q)
+            }
+        }
+        return _kinds(m, all, b, r);
+    }
+
+    /// For the three kinds of cell, what the sum over the slots multiplies them by, and where the eq tables of their
+    /// rows and blocks are: a shared cell (s, p); row s of block 16 q + k, where block 16 q's table over the first
+    /// three bits ends ep's tree; row 16 r + k of block p.
+    function _kinds(M memory m, uint256 a, uint256 b, uint256 r) internal pure returns (uint256 f) {
+        uint256 es = m.es;
+        uint256 ep = m.ep;
+        uint256 esn = m.esn;
+        assembly {
+            f := mload(0x40)
+            mstore(0x40, add(f, 288))
+            mstore(f, a)
+            mstore(add(f, 32), es)
+            mstore(add(f, 64), ep)
+            mstore(add(f, 96), b)
+            mstore(add(f, 128), es)
+            mstore(add(f, 160), sub(ep, 3840))
+            mstore(add(f, 192), r)
+            mstore(add(f, 224), esn)
+            mstore(add(f, 256), ep)
+        }
+    }
+
+    /// eq(a[0..4], b[0..4])
+    function _pair4(uint256 a, uint256 b) internal pure returns (uint256 acc) {
+        assembly {
+            let q := P
+            acc := 1
+            for { let i := 0 } lt(i, 128) { i := add(i, 32) } {
+                let x := mload(add(a, i))
+                let y := mload(add(b, i))
+                let xy := mulmod(x, y, q)
+                acc := mulmod(acc, addmod(addmod(1, addmod(xy, xy, q), q), sub(add(q, q), add(x, y)), q), q)
+            }
+        }
+    }
+
+    function _pow(uint256 x, uint256 e) internal pure returns (uint256 y) {
+        assembly {
+            let q := P
+            y := 1
+            for {} e { e := shr(1, e) } {
+                if and(e, 1) { y := mulmod(y, x, q) }
+                x := mulmod(x, x, q)
+            }
+        }
+    }
+
+    /// Like _forms, for slot 0's rows standing for all slots, with _kinds' table at f. An entry is 4 bytes: 2 bits of
+    /// kind, 14 of row, 7 of block and 9 of coefficient; for the second kind the block is q, for the third the row r.
+    function _slotForms(M memory m, uint256 n, uint256 em, uint256 w, uint256 step, uint256 f) internal pure {
+        assembly {
+            mstore(0, mload(add(m, 32)))
+            let ptr := mload(add(m, 96))
+            let acc := mload(add(m, 128))
+            for {} n { n := sub(n, 1) } {
+                if em {
+                    w := mulmod(mload(em), step, P)
+                    em := add(em, 32)
+                }
+                let h := byte(0, mload(ptr))
+                ptr := add(ptr, 1)
+                if gt(h, 0x7f) {
+                    let k := add(m, 160)
+                    let c := mload(add(mload(0), shl(5, shr(240, mload(ptr)))))
+                    mstore(k, addmod(mload(k), mulmod(mulmod(w, mload(f), P), c, P), P))
+                    ptr := add(ptr, 2)
+                    h := and(h, 0x7f)
+                }
+                if h {
+                    let sum := 0
+                    for { h := add(ptr, shl(2, h)) } 1 {} {
+                        let t := shr(224, mload(ptr))
+                        let kind := add(f, mul(96, shr(30, t)))
+                        let v :=
+                            mulmod(
+                                mload(add(mload(add(kind, 32)), shl(5, and(shr(16, t), 0x3fff)))),
+                                mload(add(mload(add(kind, 64)), and(shr(4, t), 0xfe0))),
+                                P
+                            )
+                        v := mulmod(v, mload(kind), P)
+                        t := and(t, 0x1ff)
+                        if t { v := mulmod(v, mload(add(mload(0), shl(5, t))), P) }
+                        sum := addmod(sum, v, P)
+                        ptr := add(ptr, 4)
+                        if iszero(lt(ptr, h)) { break }
+                    }
+                    acc := addmod(acc, mulmod(sum, w, P), P)
+                }
+                w := mulmod(w, step, P)
+            }
+            mstore(add(m, 96), ptr)
+            mstore(add(m, 128), acc)
+            mstore(add(m, 192), w)
+        }
     }
 
     /// The input cells of n permutations from block `first` on. Four rows for each say that its inputs are equal to
@@ -471,15 +669,16 @@ abstract contract WhirForms is WhirField {
     }
 
     /// The runs of n linear rows, the first of which has weight w. A run's weights f^j factor over the index bits.
-    function _runs(M memory m, uint256 n, uint256 w, uint256 beta, uint256 spread) internal pure {
+    /// Its first cell is row s of block p in the eq table es: for the slots' rows, row 16 s + k.
+    function _runs(M memory m, uint256 n, uint256 w, uint256 beta, uint256 spread, uint256 es) internal pure {
         assembly {
             let ep := mload(m)
             let coefs := mload(add(m, 32))
-            let es := mload(add(m, 64))
             let ptr := mload(add(m, 96))
             let acc := mload(add(m, 128))
             for {} n {} {
-                // the first cell: 16 bits, last of its row: 1, base 2: 4, log2 of the length: 3, the coefficient: 16
+                // the first cell: 16 bits, last of its row: 1, in a slot's rows: 1, base 2: 1, log2 of the length: 3,
+                // the coefficient: 16
                 let v := shr(216, mload(ptr))
                 ptr := add(ptr, 5)
                 let x := mulmod(w, mload(add(coefs, shl(5, and(v, 0xffff)))), P)

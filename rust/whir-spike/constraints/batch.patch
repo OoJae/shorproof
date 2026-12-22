@@ -1,0 +1,56 @@
+--- a/batch/src/main.nr
++++ b/batch/src/main.nr
+@@ -56,8 +56,9 @@
+         assert((num[s] < MAX_RATIO) & (den[s] < MAX_RATIO), "ratio");
+     }
+ 
+-    let mut sum_x: [Field; 2] = [0, 0];
+-    let mut sum_fee: [Field; 2] = [0, 0];
++    // What each slot adds to the totals, per side. Summed after the loop, so that no slot depends on another.
++    let mut add_x: [[Field; N]; 2] = [[0; N]; 2];
++    let mut add_fee: [[Field; N]; 2] = [[0; N]; 2];
+     for i in 0..N {
+         let st = status[i];
+         assert(st < 3, "status");
+@@ -68,6 +69,8 @@
+         let x = amounts[i];
+         let fee = order_fees[i];
+         let limit = min_outs[i];
++        let mut charged_x: Field = 0;
++        let mut charged_fee: Field = 0;
+ 
+         if st == 0 {
+             assert(outputs[i] == 0, "skipped output");
+@@ -106,17 +109,28 @@
+ 
+             // Charged: every fill, and every refund priced against the batch.
+             if fill {
+-                sum_x[k] += x as Field;
++                charged_x = x as Field;
+             }
+             if den[k] != 0 {
+-                sum_fee[k] += fee as Field;
++                charged_fee = fee as Field;
+             }
+         }
++        let s = side as Field;
++        add_x[1][i] = charged_x * s;
++        add_x[0][i] = charged_x - add_x[1][i];
++        add_fee[1][i] = charged_fee * s;
++        add_fee[0][i] = charged_fee - add_fee[1][i];
+     }
+     // N terms below 2^112 each: no wrap-around.
+     for s in 0..2 {
+-        assert(sum_x[s] == filled[s] as Field, "filled total");
+-        assert(sum_fee[s] == fees[s] as Field, "fee total");
++        let mut sum_x: Field = 0;
++        let mut sum_fee: Field = 0;
++        for i in 0..N {
++            sum_x += add_x[s][i];
++            sum_fee += add_fee[s][i];
++        }
++        assert(sum_x == filled[s] as Field, "filled total");
++        assert(sum_fee == fees[s] as Field, "fee total");
+     }
+ }
+ 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks the constraint system of docs/spikes/CONSTRAINTS.md on the four circuits. Writes the tables for
 # contracts/test/WhirConstraintForms.t.sol, and the circuits and witnesses for ../prover to prover/circuits/.
-# Works on a copy of circuits/ with merkle.patch applied: the patch halves the Merkle hashing, but it would change
-# the verification keys of the pools on testnet.
+# Works on a copy of circuits/ with two patches applied, which would change the verification keys of the pools on
+# testnet: merkle.patch halves the Merkle hashing, and batch.patch sums the batch's totals after its loop over the
+# orders, so that the 16 orders' constraints are the same and the verifier evaluates one for all of them.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../../.."
@@ -11,6 +12,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 (cd "$root/circuits" && tar cf - --exclude target --exclude node_modules --exclude spikes .) | tar xf - -C "$tmp"
 patch -s -p1 -d "$tmp" < "$here/merkle.patch"
+patch -s -p1 -d "$tmp" < "$here/batch.patch"
 cp "$here/joinsplit-merge.toml" "$tmp/joinsplit/Prover_merge.toml"
 out="$root/contracts/test/fixtures/whir-constraints"
 prover="$here/../prover/circuits"

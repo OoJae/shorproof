@@ -23,3 +23,7 @@ for lie in sbox digit product run wire:0 wire:89 pair:5 pair:40 bit:5 bit:63 one
   value:0 value:1 value:2 value:3 value:4 value:5 twin; do
   run "lie_${lie/:/_}" joinsplit joinsplit bits=10 pow=2 rate=2 "lie=$lie"
 done
+# Batch's 16 orders share one copy of their constraints in the table: lies in slot 9's rows, and in its inputs.
+for lie in slotrun:9 side:601 wire:41 digit input:20 input:3; do
+  run "batch_lie_${lie/:/_}" batch batch bits=10 pow=2 rate=2 "lie=$lie"
+done

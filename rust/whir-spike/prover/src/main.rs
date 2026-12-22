@@ -11,7 +11,7 @@ use ark_ff::{Field, PrimeField};
 use rand::{rngs::StdRng, SeedableRng};
 use whir_circuit_prover::{
     argument::{config, fixture, prove, verify, Lie, Statement},
-    circuit::{parse_witness, Circuit},
+    circuit::{parse_witness, Circuit, Form},
 };
 use whir_sol_fixtures::F;
 
@@ -41,6 +41,24 @@ fn lie(name: &str, c: &Circuit, w: &mut [F], statement: &mut Statement) -> (Lie,
             let d = &mut w[c.digit(start)];
             *d = F::from((d.into_bigint().0[0] + 1) % 4);
             (Lie::None, vec!["linear"])
+        }
+        // With slots: the last range check in slot `which`'s digit rows, 16 r + which.
+        "slotrun" => {
+            let slot_rows = c.digit_rows / 16 * 16;
+            let start = c.linear.iter().flat_map(|(_, runs)| runs).filter(|r| r.base == 4).map(|r| r.start)
+                .filter(|s| s / 128 < slot_rows && s / 128 % 16 == which).last().expect("a range check in the slot");
+            let d = &mut w[c.digit(start)];
+            *d = F::from((d.into_bigint().0[0] + 1) % 4);
+            (Lie::None, vec!["linear"])
+        }
+        // One side of product row `which`: a cell in no other product row.
+        "side" => {
+            let cell = c.products[which][2].first().expect("a cell").0;
+            let elsewhere = |(i, row): (usize, &[Form; 3])| i != which && row.iter().flatten().any(|t| t.0 == cell);
+            assert!(!c.products.iter().enumerate().any(elsewhere), "the cell is in other products");
+            w[cell] += F::ONE;
+            let linear = c.linear.iter().any(|(f, _)| f.iter().any(|t| t.0 == cell));
+            (Lie::None, if linear { vec!["product", "linear"] } else { vec!["product"] })
         }
         // A correct permutation of something other than what the circuit feeds it.
         "wire" => {

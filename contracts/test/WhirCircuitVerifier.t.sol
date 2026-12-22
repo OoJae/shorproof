@@ -147,6 +147,22 @@ contract WhirCircuitVerifierTest is WhirFixture {
         }
     }
 
+    /// Batch's table lists slot 0's constraints once for all 16 orders. Lies in another slot's rows.
+    function test_rejectsDishonestProversOnBatch() public {
+        string[6] memory lies = [
+            "slotrun_9", // a range-check digit in slot 9's rows
+            "side_601", // slot 9's product row 37
+            "wire_41", // slot 9's permutation 2 of something else
+            "digit", // a digit of 4 among the free ones
+            "input_20", // slot 9's order
+            "input_3" // a total of the batch
+        ];
+        for (uint256 i; i < lies.length; ++i) {
+            Fixture memory f = _load("batch", string.concat("batch_lie_", lies[i]));
+            _rejectsWith(f, WhirOpening.FinalClaim.selector, lies[i]);
+        }
+    }
+
     // ---------------------------------------------------------------- statement
 
     function test_rejectsOtherPublicInputs() public {
@@ -336,10 +352,44 @@ contract WhirCircuitVerifierTest is WhirFixture {
         assertTrue(_deploys(codes, t), "2^14 product rows");
         t.shape = _with(t.shape, 2, 15);
         assertFalse(_deploys(codes, t), "2^15 product rows");
+        // Slots, but with Merkle paths: 16 permutations after the levels, 8 slots of 16 product rows, and linear rows for
+        // what the table's first two bytes would say the slots have.
+        t.shape = _with(_with(shape, 13, 16), 3, 2000);
+        assertTrue(_deploys(codes, t), "16 more permutations");
+        t.shape = _with(t.shape, 15, 8);
+        assertFalse(_deploys(codes, t), "slots with Merkle paths");
         t.shape = shape;
         codes[0].fold = 3;
         codes[0].logMessage = 12;
         codes[1].fold = 4;
         assertFalse(_deploys(codes, t), "first fold that splits the witness's columns");
+    }
+
+    function test_constructorRejectsSlotTablesThatDoNotFit() public {
+        string memory json = vm.readFile("test/fixtures/whir-circuit/batch_lie_digit.json");
+        WhirOpening.Code[] memory codes = _codes(json);
+        Table memory t = _table("batch");
+        uint256 shape = t.shape;
+        assertTrue(_deploys(codes, t), "consistent");
+        // Shared product rows that don't start at a multiple of 8, more slot rows than product rows, Merkle paths,
+        // permutations that aren't a multiple of 16
+        uint256[5] memory field = [uint256(15), 15, 15, 12, 13];
+        uint256[5] memory value = [uint256(57), 59, 60, 64, 88];
+        for (uint256 i; i < field.length; ++i) {
+            t.shape = _with(shape, field[i], value[i]);
+            assertFalse(
+                _deploys(codes, t), string.concat(vm.toString(field[i]), " = ", vm.toString(value[i]))
+            );
+        }
+        // Linear rows for everything else and the slots' 16 x 21
+        t.shape = _with(shape, 3, 780);
+        assertTrue(_deploys(codes, t), "780 linear rows");
+        t.shape = _with(shape, 3, 779);
+        assertFalse(_deploys(codes, t), "779 linear rows");
+        // A table that ends before the slots' two numbers
+        t.shape = shape;
+        bytes memory blob = t.blob;
+        assembly { mstore(blob, add(mul(32, add(88, and(shape, 0xffff))), 1)) }
+        assertFalse(_deploys(codes, t), "short table");
     }
 }
